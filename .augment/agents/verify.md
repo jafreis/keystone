@@ -2,7 +2,7 @@
 name: "verify"
 description: "Verify a requested Keystone application or Harness change and report exact results and unavailable checks."
 color: "green"
-tools: ["view", "codebase-retrieval", "launch-process"]
+tools: ["read", "grep", "find", "bash"]
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 

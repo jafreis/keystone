@@ -50,8 +50,8 @@ The canonical roles are `code-review` and `verify`. Their shared name,
 description and Markdown body match every supported adapter. Host metadata may
 differ:
 
-- Augment reviewers declare `view` and `codebase-retrieval`; Augment verifiers
-  add `launch-process` and use the corresponding role color.
+- Augment reviewers declare `read`, `grep` and `find`; Augment verifiers add
+  `bash` and use the corresponding role color.
 - GitHub Copilot reviewers declare `read` and `search`; verifiers add
   `execute`. Both adapters disable model invocation so an explicit host action
   starts them.
@@ -61,6 +61,28 @@ local check, but still reports unavailable application, host and network checks
 and does not publish, deploy, call providers or create external state. Host
 sandbox, permissions, tool names and defaults remain authoritative; file
 placement does not prove editor discovery or host schema support.
+
+## Supplying review context without diff access
+
+The reviewer adapters are intentionally shell-free. When the host does not
+expose the requested diff, the invoking session must provide the scoped patch,
+the status of each path (`staged`, `unstaged` or `untracked`), and the base and
+head or revision IDs. Include the relevant requirements and any necessary
+context with the request. A reviewer that cannot verify a patch or base must
+report incomplete coverage rather than infer a clean review.
+
+Example staged-review request:
+
+```text
+Review the staged patch from base `main` to head `<revision-id>`.
+Status: `src/example.go` staged, `docs/example.md` staged.
+Scope: <paste the scoped patch here>
+Use the repository review contract and report incomplete coverage if the
+provided patch or revision cannot be verified.
+```
+
+The example supplies evidence to a read-only reviewer; it does not authorize
+editing, shell execution, publication or other external action.
 
 ## Repeatable local validation
 

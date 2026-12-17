@@ -64,17 +64,20 @@ or a web manifest as available until the checkout contains them.
 
 ## Phases 3–4 — Required/advisory gates and frozen retries
 
-Validate category references, affected versus always selection, empty affected
-intersections, required versus advisory assignments and overlapping suites.
-Reject a required/advisory conflict and a missing required suite. Freeze the
-effective stage order and gate assignments at submission.
+Validate category references, affected versus always selection and empty
+affected intersections. Reject a category listed in both groups at one stage.
+Distinct suites may overlap, with a test selected as required taking
+precedence. Keep operator-mandated artifact acceptance tests required and
+always selected. Reject a missing required suite, then freeze the effective
+stage order and gate assignments at submission.
 
 A confirmed required failure stops the gate and run, cancels remaining stage
 work, retains produced evidence and prevents downstream scheduling. Advisory
-failures remain warnings and cannot mask a required result. A missing result
-blocks advancement. A verified policy skip is explicit. Retry resumes the
-failed operation with frozen inputs and prior-output verification; it cannot
-weaken gates or adopt changed configuration.
+failures remain warnings and cannot mask a required result. A missing required
+result blocks advancement. A policy skip for a required category is allowed
+only for a verified empty affected intersection. Retry resumes the failed
+operation with frozen inputs and prior-output verification; it cannot weaken
+gates or adopt changed configuration.
 
 Exercise a three-stage run, middle-stage required failure, advisory-only
 failure, competing workers and stale browser/CLI actions. Tie the labels,
@@ -87,9 +90,12 @@ stage order and gate policy to the configurable-gates items in
 Exercise final-gate success, protected-ref provenance, release authorization,
 denied pull-request credentials, manually submitted SHAs, partial transfer,
 network interruption after a successful push, duplicate jobs and retry
-reconciliation. The publisher is isolated from build workers and receives
-only an approved freight digest, destination policy and short-lived scoped
-credential.
+reconciliation. The publisher job input is only the controller-authorized
+freight digest and destination policy ID. The publisher is isolated from build
+workers and obtains a short-lived, repository-scoped credential through
+workload identity. Build workers have no registry write identity; neither the
+job payload nor a build worker carries the registry credential, and the worker
+never chooses a credential or registry from artifact contents.
 
 Verify artifact bytes and manifest before transfer, compare the remote digest
 with the sealed manifest, persist one receipt per freight/artifact/destination,

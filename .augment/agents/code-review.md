@@ -2,7 +2,7 @@
 name: "code-review"
 description: "Review a local Keystone application or Harness change and report evidence-backed findings without editing or publishing."
 color: "blue"
-tools: ["view", "codebase-retrieval"]
+tools: ["read", "grep", "find"]
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 

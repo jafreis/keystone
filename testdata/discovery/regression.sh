@@ -49,6 +49,29 @@ test "$(git_clean "$destination" rev-parse HEAD)" = "$(sed -n 's/^fixture-head /
 test "$(git_clean "$destination" rev-parse fixture-base)" = "$(sed -n 's/^fixture-base //p' "$root/output")"
 test "$(git_clean "$destination" config --local user.name)" = "Keystone Fixture"
 test ! -e "$destination/ambient-marker"
+
+relative_workdir="$root/relative-workdir"
+relative_destination="$relative_workdir/relative-destination"
+relative_output="$root/relative-output"
+relative_error="$root/relative-error"
+mkdir "$relative_workdir"
+(
+    cd "$relative_workdir"
+    GIT_DIR="$other/.git" \
+    GIT_TEMPLATE_DIR="$template" \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=user.name \
+    GIT_CONFIG_VALUE_0="Inherited Override" \
+        "$script_dir/init.sh" relative-destination >"$relative_output" 2>"$relative_error"
+)
+test ! -s "$relative_error"
+test -d "$relative_destination/.git"
+test "$(git_clean "$relative_destination" rev-parse HEAD)" = "$(sed -n 's/^fixture-head //p' "$relative_output")"
+test "$(git_clean "$relative_destination" rev-parse fixture-base)" = "$(sed -n 's/^fixture-base //p' "$relative_output")"
+test "$(git_clean "$relative_destination" rev-list --count --all)" = 2
+test -z "$(git_clean "$relative_destination" status --porcelain)"
+test ! -e "$relative_destination/ambient-marker"
+
 test "$(git_clean "$other" rev-parse HEAD)" = "$before_head"
 test "$(git_clean "$other" show-ref)" = "$before_refs"
 test "$(git_clean "$other" config --local --list)" = "$before_config"

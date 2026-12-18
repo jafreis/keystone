@@ -15,6 +15,8 @@ fi
 
 script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 git_bin=$(command -v git)
+destination_parent=$(CDPATH= cd "$(dirname "$destination")" && pwd -P)
+destination="$destination_parent/$(basename "$destination")"
 mkdir "$destination"
 init_template="$destination/.git-template"
 mkdir "$init_template"

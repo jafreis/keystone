@@ -1,0 +1,51 @@
+genrule(
+    name = "direct",
+    srcs = ["direct.txt"],
+    outs = ["direct.out"],
+    cmd = "cp \"$(location direct.txt)\" \"$@\"",
+)
+
+genrule(
+    name = "transitive_bridge",
+    srcs = ["transitive.txt"],
+    outs = ["transitive_bridge.out"],
+    cmd = "cp \"$(location transitive.txt)\" \"$@\"",
+)
+
+genrule(
+    name = "transitive",
+    srcs = [":transitive_bridge.out"],
+    outs = ["transitive.out"],
+    cmd = "cp \"$(location :transitive_bridge.out)\" \"$@\"",
+)
+
+genrule(
+    name = "generate",
+    srcs = ["generator.txt"],
+    outs = ["generated.txt"],
+    cmd = "cp \"$(location generator.txt)\" \"$@\"",
+)
+
+genrule(
+    name = "generated_consumer",
+    srcs = [":generated.txt"],
+    outs = ["generated_consumer.out"],
+    cmd = "cp \"$(location :generated.txt)\" \"$@\"",
+)
+
+genrule(
+    name = "configured",
+    srcs = select({
+        "//config:fixture_flavor_changed": ["selected.txt"],
+        "//conditions:default": ["default.txt"],
+    }),
+    outs = ["configured.out"],
+    cmd = "cp \"$(SRCS)\" \"$@\"",
+)
+
+genrule(
+    name = "unrelated",
+    srcs = ["unrelated.txt"],
+    outs = ["unrelated.out"],
+    cmd = "cp \"$(location unrelated.txt)\" \"$@\"",
+)

@@ -1,0 +1,4 @@
+config_setting(
+    name = "fixture_flavor_changed",
+    define_values = {"fixture_flavor": "changed"},
+)

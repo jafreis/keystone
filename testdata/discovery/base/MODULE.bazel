@@ -1,0 +1,4 @@
+module(
+    name = "keystone_discovery_fixture",
+    version = "0.1.0",
+)

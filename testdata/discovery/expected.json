@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "base_ref": "fixture-base",
+  "head_ref": "fixture-head",
+  "scope": "//cases:all",
+  "platform": "host",
+  "startup_flags": [
+    "--ignore_all_rc_files"
+  ],
+  "changed_inputs": [
+    {
+      "case": "direct",
+      "path": "cases/direct.txt",
+      "labels": [
+        "//cases:direct"
+      ]
+    },
+    {
+      "case": "transitive",
+      "path": "cases/transitive.txt",
+      "labels": [
+        "//cases:transitive",
+        "//cases:transitive_bridge"
+      ]
+    },
+    {
+      "case": "generated",
+      "path": "cases/generator.txt",
+      "labels": [
+        "//cases:generate",
+        "//cases:generated_consumer"
+      ]
+    },
+    {
+      "case": "configured",
+      "path": "cases/selected.txt",
+      "labels": [
+        "//cases:configured"
+      ]
+    }
+  ],
+  "stable_inputs": [
+    ".gitignore",
+    "cases/BUILD.bazel",
+    "cases/default.txt",
+    "cases/unrelated.txt",
+    "config/BUILD.bazel",
+    "MODULE.bazel"
+  ],
+  "configurations": [
+    {
+      "name": "changed",
+      "analysis_flags": [
+        "--define=fixture_flavor=changed"
+      ],
+      "expected_labels": [
+        "//cases:configured",
+        "//cases:direct",
+        "//cases:generate",
+        "//cases:generated_consumer",
+        "//cases:transitive",
+        "//cases:transitive_bridge"
+      ]
+    },
+    {
+      "name": "default",
+      "analysis_flags": [
+        "--define=fixture_flavor=default"
+      ],
+      "expected_labels": [
+        "//cases:direct",
+        "//cases:generate",
+        "//cases:generated_consumer",
+        "//cases:transitive",
+        "//cases:transitive_bridge"
+      ]
+    }
+  ]
+}

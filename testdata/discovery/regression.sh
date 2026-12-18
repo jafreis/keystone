@@ -1,0 +1,83 @@
+#!/bin/sh
+
+set -eu
+
+script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+git_bin=$(command -v git)
+root=$(mktemp -d "${TMPDIR:-/tmp}/keystone-discovery-regression.XXXXXX")
+trap 'rm -rf "$root"' 0 1 2 3 15
+
+other="$root/other"
+destination="$root/destination"
+template="$root/template"
+empty_template="$root/empty-template"
+mkdir "$other" "$template" "$empty_template"
+printf 'ambient template marker\n' >"$template/ambient-marker"
+
+git_clean() {
+    repository=$1
+    shift
+    env -i \
+        HOME="$root" \
+        TMPDIR="$root" \
+        GIT_CONFIG_NOSYSTEM=1 \
+        GIT_CONFIG_SYSTEM=/dev/null \
+        GIT_CONFIG_GLOBAL=/dev/null \
+        "$git_bin" -C "$repository" "$@"
+}
+
+git_clean "$other" init --quiet --template="$empty_template" --object-format=sha1
+git_clean "$other" config user.name "Outside"
+git_clean "$other" config user.email "outside@example.invalid"
+printf 'outside\n' >"$other/sentinel"
+git_clean "$other" add sentinel
+git_clean "$other" -c commit.gpgSign=false commit --quiet -m outside
+
+before_head=$(git_clean "$other" rev-parse HEAD)
+before_refs=$(git_clean "$other" show-ref)
+before_config=$(git_clean "$other" config --local --list)
+
+GIT_DIR="$other/.git" \
+GIT_TEMPLATE_DIR="$template" \
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=user.name \
+GIT_CONFIG_VALUE_0="Inherited Override" \
+    "$script_dir/init.sh" "$destination" >"$root/output"
+
+test -d "$destination/.git"
+test "$(git_clean "$destination" rev-parse HEAD)" = "$(sed -n 's/^fixture-head //p' "$root/output")"
+test "$(git_clean "$destination" rev-parse fixture-base)" = "$(sed -n 's/^fixture-base //p' "$root/output")"
+test "$(git_clean "$destination" config --local user.name)" = "Keystone Fixture"
+test ! -e "$destination/ambient-marker"
+
+relative_workdir="$root/relative-workdir"
+relative_destination="$relative_workdir/relative-destination"
+relative_output="$root/relative-output"
+relative_error="$root/relative-error"
+mkdir "$relative_workdir"
+(
+    cd "$relative_workdir"
+    GIT_DIR="$other/.git" \
+    GIT_TEMPLATE_DIR="$template" \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=user.name \
+    GIT_CONFIG_VALUE_0="Inherited Override" \
+        "$script_dir/init.sh" relative-destination >"$relative_output" 2>"$relative_error"
+)
+test ! -s "$relative_error"
+test -d "$relative_destination/.git"
+test "$(git_clean "$relative_destination" rev-parse HEAD)" = "$(sed -n 's/^fixture-head //p' "$relative_output")"
+test "$(git_clean "$relative_destination" rev-parse fixture-base)" = "$(sed -n 's/^fixture-base //p' "$relative_output")"
+test "$(git_clean "$relative_destination" rev-list --count --all)" = 2
+test -z "$(git_clean "$relative_destination" status --porcelain)"
+test ! -e "$relative_destination/ambient-marker"
+
+test "$(git_clean "$other" rev-parse HEAD)" = "$before_head"
+test "$(git_clean "$other" show-ref)" = "$before_refs"
+test "$(git_clean "$other" config --local --list)" = "$before_config"
+if git_clean "$other" show-ref --verify --quiet refs/heads/fixture-base; then
+    exit 1
+fi
+if git_clean "$other" show-ref --verify --quiet refs/heads/fixture-head; then
+    exit 1
+fi

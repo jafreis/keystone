@@ -14,11 +14,25 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
 fi
 
 script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+git_bin=$(command -v git)
 mkdir "$destination"
+init_template="$destination/.git-template"
+mkdir "$init_template"
 
 git_fixture() {
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        git -C "$destination" \
+    env -i \
+        HOME="$destination" \
+        TMPDIR="$destination" \
+        GIT_CONFIG_NOSYSTEM=1 \
+        GIT_CONFIG_SYSTEM=/dev/null \
+        GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME-}" \
+        GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL-}" \
+        GIT_AUTHOR_DATE="${GIT_AUTHOR_DATE-}" \
+        GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME-}" \
+        GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL-}" \
+        GIT_COMMITTER_DATE="${GIT_COMMITTER_DATE-}" \
+        "$git_bin" -C "$destination" \
         -c core.autocrlf=false \
         -c core.eol=lf \
         -c core.hooksPath=/dev/null \
@@ -29,7 +43,8 @@ git_fixture() {
 
 cp -R "$script_dir/base/." "$destination/"
 
-git_fixture init --quiet --object-format=sha1
+git_fixture init --quiet --template="$init_template" --object-format=sha1
+rmdir "$init_template"
 git_fixture config user.name "Keystone Fixture"
 git_fixture config user.email "keystone-fixture@example.invalid"
 

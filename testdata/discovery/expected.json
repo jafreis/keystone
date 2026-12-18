@@ -5,7 +5,7 @@
   "scope": "//cases:all",
   "platform": "host",
   "startup_flags": [
-    "--bazelrc=/dev/null"
+    "--ignore_all_rc_files"
   ],
   "changed_inputs": [
     {

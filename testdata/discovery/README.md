@@ -50,7 +50,7 @@ scope.
 | Edited input | Dependency path | Expected affected labels |
 | --- | --- | --- |
 | `direct.txt` | direct input of `//cases:direct` | `//cases:direct` |
-| `transitive.txt` | `//cases:transitive_bridge` → `//cases:transitive` | `//cases:transitive`, `//cases:transitive_bridge` |
+| `transitive.txt` | rule label `//cases:transitive_bridge` → `//cases:transitive` | `//cases:transitive`, `//cases:transitive_bridge` |
 | `generator.txt` | `//cases:generate` → `generated.txt` → `//cases:generated_consumer` | `//cases:generate`, `//cases:generated_consumer` |
 | `selected.txt` | active only through the changed `select()` branch of `//cases:configured` | `//cases:configured` when changed is active |
 
@@ -68,7 +68,7 @@ explicit and outside the `cases` target scope.
 * `--define=fixture_flavor=default` selects the same set without
   `//cases:configured`, because the changed `selected.txt` branch is inactive.
 
-The `--bazelrc=/dev/null` startup flag and the host platform recorded in the
+The `--ignore_all_rc_files` startup flag and the host platform recorded in the
 JSON are controls for the later comparison. The same startup flags,
 configuration flags and platform must be applied at both revisions.
 
@@ -87,14 +87,27 @@ git -C "$destination" remote
 The name-status diff should contain four `M` entries for the paths listed
 above; status and remote should be empty.
 
+Run the focused Git-environment regression from the Keystone checkout:
+
+```sh
+testdata/discovery/regression.sh
+```
+
+It injects an outside `GIT_DIR`, template directory and config override,
+then verifies that the generated destination owns its history and the outside
+repository remains unchanged.
+
 When a pinned Bazel lane is available, load the scope in both revisions and
 both configurations, confirm the configured dependency edge, and build the
 producer and consumer:
 
 ```sh
-bazel --bazelrc=/dev/null build \
-  --define=fixture_flavor=changed \
-  //cases:generate //cases:generated_consumer
+(
+  cd "$destination"
+  bazel --ignore_all_rc_files build \
+    --define=fixture_flavor=changed \
+    //cases:generate //cases:generated_consumer
+)
 ```
 
 Compare `bazel-bin/cases/generated.txt` with the head `generator.txt` bytes.

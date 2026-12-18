@@ -14,9 +14,9 @@ genrule(
 
 genrule(
     name = "transitive",
-    srcs = [":transitive_bridge.out"],
+    srcs = [":transitive_bridge"],
     outs = ["transitive.out"],
-    cmd = "cp \"$(location :transitive_bridge.out)\" \"$@\"",
+    cmd = "cp \"$(location :transitive_bridge)\" \"$@\"",
 )
 
 genrule(

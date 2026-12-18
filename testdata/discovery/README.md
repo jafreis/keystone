@@ -104,7 +104,8 @@ Determinator release. The verifier is intentionally local-only: it accepts
 staged binary paths, checks both SHA-256 digests before invoking either binary,
 requires Linux amd64, and writes separate stdout/stderr files plus
 `summary.json` to an evidence directory. It uses fresh temporary fixture and
-Bazel output locations and bounds every subprocess.
+Bazel output locations, sanitizes Git environment overrides for every nested
+Git call, and contains timed-out process groups before reaping them.
 
 The pinned assets are:
 
@@ -155,6 +156,11 @@ all seven rule labels. It then checks the selected `srcs` branch, builds
 and compares both generated output files byte-for-byte with head's
 `cases/generator.txt`.
 
+Bazel 9.3.3's default cquery label formatter appends a configuration suffix.
+The direct verifier queries therefore request label-only Starlark output with
+`--output=starlark --starlark:expr=target.label`; the strict newline and
+in-scope parser is still applied to Target Determinator stdout independently.
+
 The exact Target Determinator argument vector is constructed as an argument
 array and recorded in `summary.json`; its shape is:
 
@@ -199,10 +205,12 @@ Consequently, the two workspace rows remain **uncertified/unavailable**: no
 Bazel query, build, or Target Determinator result is recorded, and the Phase 1
 toolchain checkbox in `docs/PLAN.md` is intentionally not marked complete.
 
-The local structural evidence that did pass was the four-test verifier suite,
-`testdata/discovery/regression.sh`, Python bytecode compilation, and the
-published asset digest checks above. A Linux amd64 rerun is required before
-using this pair as discovery evidence.
+The local structural evidence that did pass was the eight-test verifier suite,
+`testdata/discovery/regression.sh` (including ambient-Git isolation), Python
+bytecode compilation, and the published asset digest checks above. A fresh
+Linux amd64 rerun is still required before using this pair as discovery
+evidence; the Phase 1 checkbox remains open until both configuration rows have
+actual query, build and comparison results recorded here.
 
 Keep missing-history, malformed-output, deletion, fallback and head-vs-head
 checks separate from this canonical two-commit fixture. The JSON is fixture

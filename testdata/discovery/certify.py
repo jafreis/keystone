@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,22 @@ class CommandResult:
 
 LABEL_PATTERN = re.compile(r"//[A-Za-z0-9._/-]+:[A-Za-z0-9._/-]+$")
 HEX_SHA256 = re.compile(r"[0-9a-fA-F]{64}$")
+TERMINATION_GRACE_SECONDS = 2
+
+
+def _sanitized_environment() -> dict[str, str]:
+    environment = dict(os.environ)
+    for key in list(environment):
+        if key.startswith("GIT_"):
+            del environment[key]
+    environment.update(
+        {
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_SYSTEM": os.devnull,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+    )
+    return environment
 
 
 def sha256_file(path: Path) -> str:
@@ -76,31 +94,56 @@ def run_command(
     argv: Sequence[os.PathLike[str] | str],
     *,
     cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
     timeout: int,
     evidence_directory: Path,
     name: str,
 ) -> CommandResult:
     command = [os.fspath(argument) for argument in argv]
+    command_environment = dict(env) if env is not None else _sanitized_environment()
     started = time.monotonic()
+    process: subprocess.Popen[str] | None = None
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=cwd,
-            check=False,
-            capture_output=True,
+            env=command_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired as error:
-        stdout = error.stdout or ""
-        stderr = error.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode(errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode(errors="replace")
+        stdout, stderr = process.communicate(timeout=timeout)
         result = CommandResult(
             argv=command,
-            returncode=-1,
+            returncode=process.returncode,
+            stdout=stdout,
+            stderr=stderr,
+            duration_seconds=time.monotonic() - started,
+        )
+        return _write_command_logs(result, evidence_directory, name)
+    except subprocess.TimeoutExpired:
+        assert process is not None
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=TERMINATION_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                stdout, stderr = process.communicate(timeout=TERMINATION_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = process.communicate()
+        result = CommandResult(
+            argv=command,
+            returncode=process.returncode if process.returncode is not None else -1,
             stdout=stdout,
             stderr=stderr,
             timed_out=True,
@@ -116,16 +159,6 @@ def run_command(
             duration_seconds=time.monotonic() - started,
         )
         return _write_command_logs(result, evidence_directory, name)
-
-    result = CommandResult(
-        argv=command,
-        returncode=completed.returncode,
-        stdout=completed.stdout,
-        stderr=completed.stderr,
-        duration_seconds=time.monotonic() - started,
-    )
-    return _write_command_logs(result, evidence_directory, name)
-
 
 def require_success(result: CommandResult, context: str) -> None:
     if result.timed_out:
@@ -338,6 +371,26 @@ def _host_architecture() -> str:
     return {"x86_64": "amd64", "amd64": "amd64"}.get(value, value)
 
 
+def _resolve_binary_path(value: Path, name: str) -> Path:
+    try:
+        resolved = value.expanduser().resolve(strict=True)
+    except OSError as error:
+        raise CertificationError(f"cannot resolve {name} path {value}: {error}") from error
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise CertificationError(f"{name} is not an executable file: {resolved}")
+    return resolved
+
+
+def _resolve_directory_path(value: Path, name: str) -> Path:
+    try:
+        resolved = value.expanduser().resolve(strict=True)
+    except OSError as error:
+        raise CertificationError(f"cannot resolve {name} path {value}: {error}") from error
+    if not resolved.is_dir():
+        raise CertificationError(f"{name} is not a directory: {resolved}")
+    return resolved
+
+
 def _require_linux_amd64() -> None:
     observed = f"{platform.system().lower()}/{_host_architecture()}"
     if observed != "linux/amd64":
@@ -347,7 +400,10 @@ def _require_linux_amd64() -> None:
 
 
 def _git_command(fixture: Path, *arguments: str) -> list[str]:
-    return ["git", "-C", str(fixture), *arguments]
+    git_binary = shutil.which("git")
+    if git_binary is None:
+        raise CertificationError("git is not available on PATH")
+    return [str(Path(git_binary).resolve()), "-C", str(fixture), *arguments]
 
 
 def _git_output(
@@ -367,14 +423,63 @@ def _git_output(
     return result.stdout.strip()
 
 
-def _checkout(
+def _assert_clean_detached_head(
     fixture: Path,
-    revision: str,
+    expected_sha: str,
     *,
     timeout: int,
     evidence_directory: Path,
     name: str,
 ) -> None:
+    actual_sha = _git_output(
+        fixture,
+        "rev-parse",
+        "--verify",
+        "HEAD",
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=f"{name}.sha",
+    )
+    if actual_sha != expected_sha:
+        raise CertificationError(
+            f"{name}: expected HEAD {expected_sha}, got {actual_sha}"
+        )
+    symbolic_head = run_command(
+        _git_command(fixture, "symbolic-ref", "--quiet", "--short", "HEAD"),
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=f"{name}.symbolic-head",
+    )
+    if symbolic_head.timed_out or symbolic_head.returncode == 0:
+        raise CertificationError(f"{name}: fixture is not detached")
+    if _git_output(
+        fixture,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=f"{name}.status",
+    ):
+        raise CertificationError(f"{name}: fixture is not clean")
+
+
+def _checkout(
+    fixture: Path,
+    revision: str,
+    current_sha: str,
+    *,
+    timeout: int,
+    evidence_directory: Path,
+    name: str,
+) -> None:
+    _assert_clean_detached_head(
+        fixture,
+        current_sha,
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=f"{name}.before",
+    )
     result = run_command(
         _git_command(fixture, "checkout", "--quiet", "--detach", revision),
         timeout=timeout,
@@ -382,6 +487,13 @@ def _checkout(
         name=name,
     )
     require_success(result, f"checkout {revision}")
+    _assert_clean_detached_head(
+        fixture,
+        revision,
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=f"{name}.after",
+    )
 
 
 def _validate_fixture(
@@ -408,36 +520,28 @@ def _validate_fixture(
         evidence_directory=evidence_directory,
         name="fixture.head-sha",
     )
-    parent_sha = _git_output(
+    parent_line = _git_output(
         fixture,
-        "rev-parse",
-        "--verify",
-        f"{head_sha}^{{parent}}",
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        head_sha,
         timeout=timeout,
         evidence_directory=evidence_directory,
         name="fixture.head-parent",
-    )
-    if parent_sha != base_sha:
-        raise CertificationError("fixture head does not have fixture base as its parent")
-
-    symbolic_head = run_command(
-        _git_command(fixture, "symbolic-ref", "--quiet", "--short", "HEAD"),
-        timeout=timeout,
-        evidence_directory=evidence_directory,
-        name="fixture.symbolic-head",
-    )
-    if symbolic_head.returncode == 0 or symbolic_head.timed_out:
-        raise CertificationError("fixture is not detached at certification start")
-    if _git_output(
+    ).split()
+    if parent_line != [head_sha, base_sha]:
+        raise CertificationError(
+            f"fixture head must have exactly fixture base as its parent: {parent_line}"
+        )
+    _assert_clean_detached_head(
         fixture,
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
+        head_sha,
         timeout=timeout,
         evidence_directory=evidence_directory,
-        name="fixture.status",
-    ):
-        raise CertificationError("fixture is not clean")
+        name="fixture.initial-state",
+    )
     if _git_output(
         fixture,
         "remote",
@@ -496,7 +600,8 @@ def _bazel_query(
             *startup_flags,
             "cquery",
             "--noshow_progress",
-            "--output=label",
+            "--output=starlark",
+            "--starlark:expr=target.label",
             *analysis_flags,
             expression,
         ],
@@ -553,6 +658,13 @@ def certify(
     timeout: int,
     scratch_parent: Path | None = None,
 ) -> dict[str, Any]:
+    bazel = _resolve_binary_path(Path(bazel), "Bazel")
+    target_determinator = _resolve_binary_path(
+        Path(target_determinator), "Target Determinator"
+    )
+    evidence_directory = Path(evidence_directory).expanduser().resolve()
+    if scratch_parent is not None:
+        scratch_parent = _resolve_directory_path(Path(scratch_parent), "scratch parent")
     _require_linux_amd64()
     repository = Path(__file__).resolve().parents[2]
     expected = _validate_expected(
@@ -609,8 +721,8 @@ def certify(
     if scratch_parent is not None:
         scratch_kwargs["dir"] = scratch_parent
     with tempfile.TemporaryDirectory(**scratch_kwargs) as scratch_name:
-        scratch = Path(scratch_name)
-        fixture = scratch / "fixture"
+        scratch = Path(scratch_name).resolve()
+        fixture = (scratch / "fixture").resolve()
         init_result = run_command(
             [repository / "testdata/discovery/init.sh", fixture],
             cwd=repository,
@@ -639,14 +751,26 @@ def certify(
         ]
         summary["bazel_startup_flags"] = startup_flags
 
+        current_revision = head_sha
         for revision_name, revision in (("base", base_sha), ("head", head_sha)):
-            _checkout(
-                fixture,
-                revision,
-                timeout=timeout,
-                evidence_directory=evidence_directory,
-                name=f"fixture.checkout.{revision_name}",
-            )
+            if revision != current_revision:
+                _checkout(
+                    fixture,
+                    revision,
+                    current_revision,
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"fixture.checkout.{revision_name}",
+                )
+                current_revision = revision
+            else:
+                _assert_clean_detached_head(
+                    fixture,
+                    revision,
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"fixture.checkout.{revision_name}.existing",
+                )
             for configuration_name, configuration in expected["configurations"].items():
                 query_result = _bazel_query(
                     bazel,
@@ -711,12 +835,12 @@ def certify(
                     f"{revision_name}_selected_dependency"
                 ] = selected
 
-        _checkout(
+        _assert_clean_detached_head(
             fixture,
             head_sha,
             timeout=timeout,
             evidence_directory=evidence_directory,
-            name="fixture.checkout.head-for-builds",
+            name="fixture.head-before-builds",
         )
         source_bytes = (fixture / "cases/generator.txt").read_bytes()
         for configuration_name, configuration in expected["configurations"].items():
@@ -762,12 +886,26 @@ def certify(
             for flag in configuration["analysis_flags"]:
                 comparison_argv.extend(["-bazel-opts", flag])
             comparison_argv.append(base_sha)
+            _assert_clean_detached_head(
+                fixture,
+                head_sha,
+                timeout=timeout,
+                evidence_directory=evidence_directory,
+                name=f"fixture.before-comparison.{configuration_name}",
+            )
             comparison_result = run_command(
                 comparison_argv,
                 cwd=fixture,
                 timeout=timeout,
                 evidence_directory=evidence_directory,
                 name=f"target-determinator.{configuration_name}",
+            )
+            _assert_clean_detached_head(
+                fixture,
+                head_sha,
+                timeout=timeout,
+                evidence_directory=evidence_directory,
+                name=f"fixture.after-comparison.{configuration_name}",
             )
             require_success(
                 comparison_result,
@@ -794,23 +932,13 @@ def certify(
                 comparison_result
             )
 
-        _checkout(
+        _assert_clean_detached_head(
             fixture,
             head_sha,
             timeout=timeout,
             evidence_directory=evidence_directory,
-            name="fixture.checkout.final-head",
+            name="fixture.final-head",
         )
-        if _git_output(
-            fixture,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            timeout=timeout,
-            evidence_directory=evidence_directory,
-            name="fixture.final-status",
-        ):
-            raise CertificationError("fixture is not clean after certification")
         summary["status"] = "passed"
         summary["scratch"] = "temporary and removed after success"
 

@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 
 class CertificationError(RuntimeError):
@@ -666,6 +666,34 @@ def _bazel_startup_flags(
     ]
 
 
+def _run_bazel_lifecycle(
+    operation: Callable[[], CommandResult],
+    *,
+    bazel: Path,
+    fixture: Path,
+    startup_flags: Sequence[str],
+    timeout: int,
+    evidence_directory: Path,
+    shutdown_name: str,
+    context: str,
+) -> CommandResult:
+    try:
+        result = operation()
+        require_success(result, context)
+        return result
+    finally:
+        shutdown_result = _bazel_shutdown(
+            bazel,
+            fixture,
+            startup_flags,
+            timeout=timeout,
+            evidence_directory=evidence_directory,
+            name=shutdown_name,
+        )
+        if sys.exc_info()[0] is None:
+            require_success(shutdown_result, f"{context} shutdown")
+
+
 def _record_result(result: CommandResult) -> dict[str, Any]:
     return {
         "argv": result.argv,
@@ -797,19 +825,29 @@ def certify(
                     name=f"fixture.checkout.{revision_name}.existing",
                 )
             for configuration_name, configuration in expected["configurations"].items():
-                query_result = _bazel_query(
-                    bazel,
-                    fixture,
-                    startup_flags,
-                    configuration["analysis_flags"],
-                    expected["scope"],
+                scope_context = (
+                    f"Bazel {revision_name} {configuration_name} scope query"
+                )
+                query_result = _run_bazel_lifecycle(
+                    lambda: _bazel_query(
+                        bazel,
+                        fixture,
+                        startup_flags,
+                        configuration["analysis_flags"],
+                        expected["scope"],
+                        timeout=timeout,
+                        evidence_directory=evidence_directory,
+                        name=f"bazel.{revision_name}.{configuration_name}.scope",
+                    ),
+                    bazel=bazel,
+                    fixture=fixture,
+                    startup_flags=startup_flags,
                     timeout=timeout,
                     evidence_directory=evidence_directory,
-                    name=f"bazel.{revision_name}.{configuration_name}.scope",
-                )
-                require_success(
-                    query_result,
-                    f"Bazel {revision_name} {configuration_name} scope query",
+                    shutdown_name=(
+                        f"bazel.{revision_name}.{configuration_name}.scope-shutdown"
+                    ),
+                    context=scope_context,
                 )
                 labels = parse_label_output(query_result.stdout, expected["scope_labels"])
                 if revision_name == "head" and set(labels) != expected["scope_labels"]:
@@ -820,19 +858,29 @@ def certify(
                     f"{revision_name}_scope_labels"
                 ] = labels
 
-                dependency_result = _bazel_query(
-                    bazel,
-                    fixture,
-                    startup_flags,
-                    configuration["analysis_flags"],
-                    "labels(srcs, //cases:configured)",
+                select_context = (
+                    f"Bazel {revision_name} {configuration_name} select query"
+                )
+                dependency_result = _run_bazel_lifecycle(
+                    lambda: _bazel_query(
+                        bazel,
+                        fixture,
+                        startup_flags,
+                        configuration["analysis_flags"],
+                        "labels(srcs, //cases:configured)",
+                        timeout=timeout,
+                        evidence_directory=evidence_directory,
+                        name=f"bazel.{revision_name}.{configuration_name}.select",
+                    ),
+                    bazel=bazel,
+                    fixture=fixture,
+                    startup_flags=startup_flags,
                     timeout=timeout,
                     evidence_directory=evidence_directory,
-                    name=f"bazel.{revision_name}.{configuration_name}.select",
-                )
-                require_success(
-                    dependency_result,
-                    f"Bazel {revision_name} {configuration_name} select query",
+                    shutdown_name=(
+                        f"bazel.{revision_name}.{configuration_name}.select-shutdown"
+                    ),
+                    context=select_context,
                 )
                 dependency_labels = parse_label_output(
                     dependency_result.stdout,
@@ -860,15 +908,6 @@ def certify(
                     f"{revision_name}_selected_dependency"
                 ] = selected
 
-        query_shutdown = _bazel_shutdown(
-            bazel,
-            fixture,
-            startup_flags,
-            timeout=timeout,
-            evidence_directory=evidence_directory,
-            name="bazel.after-queries.shutdown",
-        )
-        require_success(query_shutdown, "Bazel shutdown after queries")
         _assert_clean_detached_head(
             fixture,
             head_sha,
@@ -878,27 +917,24 @@ def certify(
         )
         source_bytes = (fixture / "cases/generator.txt").read_bytes()
         for configuration_name, configuration in expected["configurations"].items():
-            build_result = _bazel_build(
-                bazel,
-                fixture,
-                startup_flags,
-                configuration["analysis_flags"],
+            build_context = f"Bazel head {configuration_name} build"
+            build_result = _run_bazel_lifecycle(
+                lambda: _bazel_build(
+                    bazel,
+                    fixture,
+                    startup_flags,
+                    configuration["analysis_flags"],
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"bazel.head.{configuration_name}.build",
+                ),
+                bazel=bazel,
+                fixture=fixture,
+                startup_flags=startup_flags,
                 timeout=timeout,
                 evidence_directory=evidence_directory,
-                name=f"bazel.head.{configuration_name}.build",
-            )
-            require_success(build_result, f"Bazel head {configuration_name} build")
-            build_shutdown = _bazel_shutdown(
-                bazel,
-                fixture,
-                startup_flags,
-                timeout=timeout,
-                evidence_directory=evidence_directory,
-                name=f"bazel.head.{configuration_name}.build-shutdown",
-            )
-            require_success(
-                build_shutdown,
-                f"Bazel head {configuration_name} build shutdown",
+                shutdown_name=f"bazel.head.{configuration_name}.build-shutdown",
+                context=build_context,
             )
             generated = fixture / "bazel-bin/cases/generated.txt"
             consumer = fixture / "bazel-bin/cases/generated_consumer.out"
@@ -939,10 +975,12 @@ def certify(
                 evidence_directory=evidence_directory,
                 name=f"fixture.before-comparison.{configuration_name}",
             )
-            comparison_result: CommandResult | None = None
-            shutdown_result: CommandResult | None = None
-            try:
-                comparison_result = run_command(
+            comparison_context = (
+                f"Target Determinator {configuration_name} comparison"
+            )
+
+            def run_comparison() -> CommandResult:
+                result = run_command(
                     comparison_argv,
                     cwd=fixture,
                     timeout=timeout,
@@ -956,30 +994,18 @@ def certify(
                     evidence_directory=evidence_directory,
                     name=f"fixture.after-comparison.{configuration_name}",
                 )
-            finally:
-                shutdown_result = _bazel_shutdown(
-                    bazel,
-                    fixture,
-                    startup_flags,
-                    timeout=timeout,
-                    evidence_directory=evidence_directory,
-                    name=f"bazel.{configuration_name}.shutdown",
-                )
-            if shutdown_result is None:
-                raise CertificationError(
-                    f"Bazel {configuration_name} produced no shutdown result"
-                )
-            require_success(
-                shutdown_result,
-                f"Bazel {configuration_name} shutdown",
-            )
-            if comparison_result is None:
-                raise CertificationError(
-                    f"Target Determinator {configuration_name} produced no result"
-                )
-            require_success(
-                comparison_result,
-                f"Target Determinator {configuration_name} comparison",
+                require_success(result, comparison_context)
+                return result
+
+            comparison_result = _run_bazel_lifecycle(
+                run_comparison,
+                bazel=bazel,
+                fixture=fixture,
+                startup_flags=startup_flags,
+                timeout=timeout,
+                evidence_directory=evidence_directory,
+                shutdown_name=f"bazel.{configuration_name}.shutdown",
+                context=comparison_context,
             )
             observed = parse_label_output(
                 comparison_result.stdout, expected["scope_labels"]

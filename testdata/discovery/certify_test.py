@@ -151,6 +151,68 @@ class CertifyTest(unittest.TestCase):
             self.assertEqual(shutdown.returncode, 0)
             self.assertFalse(state.exists())
 
+    def test_query_failure_still_attempts_bazel_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutdown_result = certify.CommandResult(
+                argv=["fake-bazel", "shutdown"],
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+            with mock.patch.object(
+                certify, "_bazel_shutdown", return_value=shutdown_result
+            ) as shutdown:
+                def failed_query():
+                    raise certify.CertificationError("simulated query failure")
+
+                with self.assertRaisesRegex(
+                    certify.CertificationError, "simulated query failure"
+                ):
+                    certify._run_bazel_lifecycle(
+                        failed_query,
+                        bazel=root / "bazel",
+                        fixture=root / "fixture",
+                        startup_flags=["--ignore_all_rc_files"],
+                        timeout=2,
+                        evidence_directory=root / "evidence",
+                        shutdown_name="query-failure-shutdown",
+                        context="simulated query",
+                    )
+            shutdown.assert_called_once()
+
+    def test_build_timeout_still_attempts_bazel_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            timed_out_build = certify.CommandResult(
+                argv=["fake-bazel", "build"],
+                returncode=-1,
+                stdout="partial",
+                stderr="",
+                timed_out=True,
+            )
+            shutdown_result = certify.CommandResult(
+                argv=["fake-bazel", "shutdown"],
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+            with mock.patch.object(
+                certify, "_bazel_shutdown", return_value=shutdown_result
+            ) as shutdown:
+                with self.assertRaisesRegex(certify.CertificationError, "timed out"):
+                    certify._run_bazel_lifecycle(
+                        lambda: timed_out_build,
+                        bazel=root / "bazel",
+                        fixture=root / "fixture",
+                        startup_flags=["--ignore_all_rc_files"],
+                        timeout=2,
+                        evidence_directory=root / "evidence",
+                        shutdown_name="build-timeout-shutdown",
+                        context="simulated build",
+                    )
+            shutdown.assert_called_once()
+
     def test_timeout_terminates_descendants(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

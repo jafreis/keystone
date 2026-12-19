@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "certification_date": "2026-12-18",
+  "workspace_mode": "bzlmod",
+  "release_model_source": "https://bazel.build/release",
+  "host": {
+    "os": "linux",
+    "architecture": "amd64"
+  },
+  "bazel": {
+    "repository": "bazelbuild/bazel",
+    "release": "9.3.3",
+    "commit": "b592da4fc035ac04d163aa8700b594793edadba5",
+    "asset": "bazel-9.3.3-linux-x86_64",
+    "url": "https://github.com/bazelbuild/bazel/releases/download/9.3.3/bazel-9.3.3-linux-x86_64",
+    "sha256": "24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334",
+    "version_args": [
+      "--version"
+    ],
+    "release_source": "https://github.com/bazelbuild/bazel/releases/tag/9.3.3",
+    "digest_source": "https://github.com/bazelbuild/bazel/releases/expanded_assets/9.3.3"
+  },
+  "target_determinator": {
+    "repository": "spotify/target-determinator",
+    "release": "v0.1.11",
+    "commit": "cd8c7d7dd61d7c573063146bcc33e69df7457bb9",
+    "asset": "target-determinator.linux.amd64",
+    "url": "https://github.com/spotify/target-determinator/releases/download/v0.1.11/target-determinator.linux.amd64",
+    "sha256": "2d79303c325159f066df9e609559611cf7da211cc9e2d09b9c1ac941a28b0696",
+    "version_args": [
+      "-version"
+    ],
+    "release_source": "https://github.com/spotify/target-determinator/releases/tag/v0.1.11",
+    "digest_source": "https://github.com/spotify/target-determinator/releases/expanded_assets/v0.1.11"
+  }
+}

@@ -81,3 +81,12 @@ fi
 if git_clean "$other" show-ref --verify --quiet refs/heads/fixture-head; then
     exit 1
 fi
+
+GIT_DIR="$other/.git" \
+GIT_WORK_TREE="$other" \
+GIT_TEMPLATE_DIR="$template" \
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=user.name \
+GIT_CONFIG_VALUE_0="Inherited Override" \
+PYTHONDONTWRITEBYTECODE=1 \
+    python3 -B -m unittest discover -s "$script_dir" -p 'certify_test.py'

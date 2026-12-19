@@ -639,6 +639,33 @@ def _bazel_build(
     )
 
 
+def _bazel_shutdown(
+    bazel: Path,
+    fixture: Path,
+    startup_flags: Sequence[str],
+    *,
+    timeout: int,
+    evidence_directory: Path,
+    name: str,
+) -> CommandResult:
+    return run_command(
+        [bazel, *startup_flags, "shutdown"],
+        cwd=fixture,
+        timeout=timeout,
+        evidence_directory=evidence_directory,
+        name=name,
+    )
+
+
+def _bazel_startup_flags(
+    expected_startup_flags: Sequence[str], bazel_user_root: Path
+) -> list[str]:
+    return [
+        *expected_startup_flags,
+        f"--output_user_root={bazel_user_root}",
+    ]
+
+
 def _record_result(result: CommandResult) -> dict[str, Any]:
     return {
         "argv": result.argv,
@@ -744,11 +771,9 @@ def certify(
         }
 
         bazel_user_root = scratch / "bazel-user-root"
-        startup_flags = [
-            *expected["startup_flags"],
-            "--batch",
-            f"--output_user_root={bazel_user_root}",
-        ]
+        startup_flags = _bazel_startup_flags(
+            expected["startup_flags"], bazel_user_root
+        )
         summary["bazel_startup_flags"] = startup_flags
 
         current_revision = head_sha
@@ -835,6 +860,15 @@ def certify(
                     f"{revision_name}_selected_dependency"
                 ] = selected
 
+        query_shutdown = _bazel_shutdown(
+            bazel,
+            fixture,
+            startup_flags,
+            timeout=timeout,
+            evidence_directory=evidence_directory,
+            name="bazel.after-queries.shutdown",
+        )
+        require_success(query_shutdown, "Bazel shutdown after queries")
         _assert_clean_detached_head(
             fixture,
             head_sha,
@@ -854,6 +888,18 @@ def certify(
                 name=f"bazel.head.{configuration_name}.build",
             )
             require_success(build_result, f"Bazel head {configuration_name} build")
+            build_shutdown = _bazel_shutdown(
+                bazel,
+                fixture,
+                startup_flags,
+                timeout=timeout,
+                evidence_directory=evidence_directory,
+                name=f"bazel.head.{configuration_name}.build-shutdown",
+            )
+            require_success(
+                build_shutdown,
+                f"Bazel head {configuration_name} build shutdown",
+            )
             generated = fixture / "bazel-bin/cases/generated.txt"
             consumer = fixture / "bazel-bin/cases/generated_consumer.out"
             if not generated.is_file() or not consumer.is_file():
@@ -893,20 +939,44 @@ def certify(
                 evidence_directory=evidence_directory,
                 name=f"fixture.before-comparison.{configuration_name}",
             )
-            comparison_result = run_command(
-                comparison_argv,
-                cwd=fixture,
-                timeout=timeout,
-                evidence_directory=evidence_directory,
-                name=f"target-determinator.{configuration_name}",
+            comparison_result: CommandResult | None = None
+            shutdown_result: CommandResult | None = None
+            try:
+                comparison_result = run_command(
+                    comparison_argv,
+                    cwd=fixture,
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"target-determinator.{configuration_name}",
+                )
+                _assert_clean_detached_head(
+                    fixture,
+                    head_sha,
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"fixture.after-comparison.{configuration_name}",
+                )
+            finally:
+                shutdown_result = _bazel_shutdown(
+                    bazel,
+                    fixture,
+                    startup_flags,
+                    timeout=timeout,
+                    evidence_directory=evidence_directory,
+                    name=f"bazel.{configuration_name}.shutdown",
+                )
+            if shutdown_result is None:
+                raise CertificationError(
+                    f"Bazel {configuration_name} produced no shutdown result"
+                )
+            require_success(
+                shutdown_result,
+                f"Bazel {configuration_name} shutdown",
             )
-            _assert_clean_detached_head(
-                fixture,
-                head_sha,
-                timeout=timeout,
-                evidence_directory=evidence_directory,
-                name=f"fixture.after-comparison.{configuration_name}",
-            )
+            if comparison_result is None:
+                raise CertificationError(
+                    f"Target Determinator {configuration_name} produced no result"
+                )
             require_success(
                 comparison_result,
                 f"Target Determinator {configuration_name} comparison",

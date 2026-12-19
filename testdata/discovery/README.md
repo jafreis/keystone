@@ -169,7 +169,6 @@ target-determinator -working-directory <absolute-fixture> \
   -bazel <verified-bazel> -targets //cases:all -nocache_results \
   -before-query-error-behavior fatal \
   -bazel-startup-opts --ignore_all_rc_files \
-  -bazel-startup-opts --batch \
   -bazel-startup-opts --output_user_root=<fresh-scratch-root> \
   -bazel-opts --define=fixture_flavor=<changed-or-default> \
   <full-fixture-base-sha>
@@ -180,7 +179,9 @@ stdout must be complete, newline-delimited, in-scope labels. The verifier
 normalizes only canonical main-repository spellings (`@@//...`, `@//...` or
 `@_main//...`) and requires exact sets: six labels for `changed` and five for
 `default`; `//cases:configured` is present only for `changed`, and
-`//cases:unrelated` is absent from both.
+`//cases:unrelated` is absent from both. Bazel server mode is retained so
+Target Determinator can query configuration state after cquery; the verifier
+shuts the bounded server down after each comparison.
 
 The focused verifier tests exercise a wrong checksum (the binary is not
 executed), canonical-label normalization, malformed output, and a fake

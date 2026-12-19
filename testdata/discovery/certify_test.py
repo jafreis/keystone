@@ -87,6 +87,70 @@ class CertifyTest(unittest.TestCase):
                 ["//cases:direct"],
             )
 
+    def test_bazel_cquery_config_shutdown_lifecycle_keeps_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "configuration-state"
+            fake_bazel = root / "fake-bazel"
+            fake_bazel.write_text(
+                "#!/bin/sh\n"
+                "command=''\n"
+                "for arg in \"$@\"; do\n"
+                "  case \"$arg\" in\n"
+                "    cquery|config|shutdown) command=\"$arg\" ;;\n"
+                "  esac\n"
+                "done\n"
+                "case \"$command\" in\n"
+                f"  cquery) touch {state!s}; printf '@@//cases:direct\\n' ;;\n"
+                "  config)\n"
+                "    for arg in \"$@\"; do test \"$arg\" = '--batch' && exit 2; done\n"
+                f"    test -f {state!s} || exit 2\n"
+                "    printf '{\"configuration\":true}\\n' ;;\n"
+                f"  shutdown) rm -f {state!s} ;;\n"
+                "  *) exit 3 ;;\n"
+                "esac\n"
+            )
+            fake_bazel.chmod(fake_bazel.stat().st_mode | stat.S_IXUSR)
+            fixture = root / "fixture"
+            fixture.mkdir()
+            startup_flags = certify._bazel_startup_flags(
+                ["--ignore_all_rc_files"], root / "bazel-user-root"
+            )
+            query = certify._bazel_query(
+                fake_bazel,
+                fixture,
+                startup_flags,
+                [],
+                "//cases:all",
+                timeout=2,
+                evidence_directory=root / "evidence",
+                name="lifecycle-query",
+            )
+            self.assertEqual(query.returncode, 0)
+            self.assertNotIn("--batch", query.argv)
+            self.assertIn("--ignore_all_rc_files", query.argv)
+
+            config = certify.run_command(
+                [fake_bazel, *startup_flags, "config", "--output=json", "--dump_all"],
+                cwd=fixture,
+                timeout=2,
+                evidence_directory=root / "evidence",
+                name="lifecycle-config",
+            )
+            self.assertEqual(config.returncode, 0)
+            self.assertIn('"configuration":true', config.stdout)
+
+            shutdown = certify._bazel_shutdown(
+                fake_bazel,
+                fixture,
+                startup_flags,
+                timeout=2,
+                evidence_directory=root / "evidence",
+                name="lifecycle-shutdown",
+            )
+            self.assertEqual(shutdown.returncode, 0)
+            self.assertFalse(state.exists())
+
     def test_timeout_terminates_descendants(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const validConfig = `apiVersion: keystone/v1alpha1
@@ -116,6 +118,7 @@ func TestLoadDiscoveryConfigAcceptsScopeAndPlatformGrammar(t *testing.T) {
 		platform string
 	}{
 		{name: "main label", scope: "//:target", platform: "//platform:linux_amd64"},
+		{name: "punctuated label", scope: "//cases:platform@linux", platform: "//config:platform@linux"},
 		{name: "recursive root", scope: "//...", platform: "host"},
 		{name: "recursive package", scope: "//pkg/sub/...", platform: `"@rules_platform//config:linux_amd64"`},
 	}
@@ -146,11 +149,13 @@ func TestLoadDiscoveryConfigRejectsPlatformAndScopeForms(t *testing.T) {
 		{name: "platform option", field: "platform", value: "--platform=host"},
 		{name: "platform external wildcard", field: "platform", value: `"@repo?//platform:linux"`},
 		{name: "scope wildcard", field: "scope", value: "//pkg:*"},
+		{name: "scope file-inclusive all-targets", field: "scope", value: "//pkg:all-targets"},
 		{name: "scope malformed recursive", field: "scope", value: "//pkg/...:target"},
+		{name: "scope dot-only package", field: "scope", value: "//....:target"},
 		{name: "scope parent traversal", field: "scope", value: "//pkg/../..."},
 		{name: "scope expression", field: "scope", value: "kind(rule, //pkg:target)"},
 		{name: "scope external", field: "scope", value: `"@repo//pkg:target"`},
-		{name: "scope multiple", field: "scope", value: "//pkg:target,//other:target"},
+		{name: "scope multiple", field: "scope", value: "//pkg:target //other:target"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -218,7 +223,7 @@ func TestLoadDiscoveryConfigRejectsEscapingAndInvalidConfigFiles(t *testing.T) {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
 	got, err := LoadDiscoveryConfig(root)
-	if err == nil || !strings.Contains(err.Error(), "workspaceRoot") || !strings.Contains(err.Error(), "outside") {
+	if err == nil || !strings.Contains(err.Error(), "workspaceRoot") || strings.Contains(err.Error(), outside) {
 		t.Fatalf("escaping marker error = %v", err)
 	}
 	if !reflect.DeepEqual(got, DiscoveryConfig{}) {
@@ -238,6 +243,60 @@ func TestLoadDiscoveryConfigRejectsEscapingAndInvalidConfigFiles(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, DiscoveryConfig{}) {
 		t.Fatalf("failed validation returned usable config: %#v", got)
+	}
+}
+
+func TestLoadDiscoveryConfigRejectsSpecialFilesWithoutBlocking(t *testing.T) {
+	tests := []struct {
+		name string
+		path func(root string) string
+	}{
+		{name: "config", path: func(root string) string { return filepath.Join(root, "keystone.yaml") }},
+		{name: "module marker", path: func(root string) string { return filepath.Join(root, "MODULE.bazel") }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := makeRepo(t, validConfig, ".")
+			if err := os.Remove(test.path(root)); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(test.path(root), 0o600); err != nil {
+				t.Skipf("FIFO creation unavailable: %v", err)
+			}
+			defer os.Remove(test.path(root))
+
+			done := make(chan struct{})
+			var got DiscoveryConfig
+			var validationErr error
+			go func() {
+				got, validationErr = LoadDiscoveryConfig(root)
+				close(done)
+			}()
+			select {
+			case <-done:
+				if validationErr == nil || !reflect.DeepEqual(got, DiscoveryConfig{}) {
+					t.Fatalf("special file result = %#v, error = %v", got, validationErr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("validation blocked on a special file")
+			}
+		})
+	}
+}
+
+func TestLoadDiscoveryConfigQuotesUntrustedDiagnosticFields(t *testing.T) {
+	config := "apiVersion: keystone/v1alpha1\nworkspaceRoot: .\n\"bad\\nkey\": true\nbazel:\n  version: 9.3.3\n  platform: host\n  analysisFlags: []\ndiscovery:\n  scope: //cases:all\n"
+	root := makeRepo(t, config, ".")
+	_, err := LoadDiscoveryConfig(root)
+	if err == nil || !strings.Contains(err.Error(), `\n`) || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("diagnostic = %q; expected escaped, single-line field text", err)
+	}
+
+	config = "apiVersion: keystone/v1alpha1\nworkspaceRoot: .\n\"bad\\nkey\":\n  alias: &value [text]\n  ref: *value\nbazel:\n  version: 9.3.3\n  platform: host\n  analysisFlags: []\ndiscovery:\n  scope: //cases:all\n"
+	root = makeRepo(t, config, ".")
+	_, err = LoadDiscoveryConfig(root)
+	if err == nil || !strings.Contains(err.Error(), `\n`) || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("alias diagnostic = %q; expected escaped, single-line field text", err)
 	}
 }
 

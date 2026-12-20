@@ -39,19 +39,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	flags := flag.NewFlagSet("keystone discover", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Usage = func() { _, _ = io.WriteString(stderr, discoveryUsage) }
+	flags.Usage = func() {}
 	repository := "."
 	validateOnly := false
 	flags.StringVar(&repository, "repo", repository, "repository directory containing keystone.yaml")
 	flags.BoolVar(&validateOnly, "validate-only", false, "validate configuration without running discovery")
-	for _, arg := range args[1:] {
-		if arg == "--help" || arg == "-h" {
-			_, _ = io.WriteString(stdout, discoveryUsage)
-			return 0
-		}
-	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(stdout, discoveryUsage)
 			return 0
 		}
 		return 2

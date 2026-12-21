@@ -2,9 +2,11 @@ package discovery
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,6 +40,41 @@ func TestResolvePullRequestUsesPinnedDestinationWithoutFetching(t *testing.T) {
 	}
 	if result.Fetch.Attempts != 0 {
 		t.Fatalf("fetch attempts = %d, want 0", result.Fetch.Attempts)
+	}
+}
+
+func TestResolveUsesOnlyFullPinnedObjectIDsAndExplicitGitStorage(t *testing.T) {
+	repo := newRevisionRepo(t)
+	base := commitRevision(t, repo, "base")
+	head := commitRevision(t, repo, "head")
+	other := newRevisionRepo(t)
+	_ = commitRevision(t, other, "outside")
+
+	recording := &recordingGitRunner{delegate: ExecGitRunner{}}
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	result, err := NewResolver(recording).Resolve(t.Context(), Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(repo, ".git"),
+		HeadSHA:      head,
+		Comparison:   PullRequestContext{DestinationSHA: base},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeUsableBase || result.BaseSHA != base {
+		t.Fatalf("result = %#v", result)
+	}
+	for _, command := range recording.commands {
+		for _, argument := range command {
+			if strings.Contains(argument, base) || strings.Contains(argument, head) {
+				if argument != base && argument != head {
+					t.Fatalf("revision argument %q was not a bare full object ID", argument)
+				}
+			}
+		}
+	}
+	if len(recording.commands) == 0 {
+		t.Fatal("resolver did not invoke Git")
 	}
 }
 
@@ -96,6 +133,110 @@ func TestResolveEqualPullRequestRevisionIsAValidBase(t *testing.T) {
 	}
 }
 
+func TestResolvePullRequestWithUnrelatedCompleteHistoriesUsesFullScope(t *testing.T) {
+	repo := newRevisionRepo(t)
+	destination := commitRevision(t, repo, "destination root")
+	if err := runGitTest(repo, "checkout", "-q", "--orphan", "unrelated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(repo, "rm", "-q", "-r", "--cached", "."); err != nil {
+		t.Fatal(err)
+	}
+	head := commitRevision(t, repo, "unrelated root")
+
+	result, err := NewResolver(nil).Resolve(t.Context(), Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(repo, ".git"),
+		HeadSHA:      head,
+		Comparison:   PullRequestContext{DestinationSHA: destination},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonPRNoCommonAncestor || result.BaseSHA != "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolvePullRequestWithCrissCrossHistoryWidening(t *testing.T) {
+	repo := newRevisionRepo(t)
+	root := commitRevision(t, repo, "root")
+	left := commitTreeWithParents(t, repo, "left", root)
+	right := commitTreeWithParents(t, repo, "right", root)
+	head := commitTreeWithParents(t, repo, "head", left, right)
+	destination := commitTreeWithParents(t, repo, "destination", right, left)
+
+	result, err := NewResolver(nil).Resolve(t.Context(), Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(repo, ".git"),
+		HeadSHA:      head,
+		Comparison:   PullRequestContext{DestinationSHA: destination},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonPRAmbiguousMergeBase || result.BaseSHA != "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedEvidenceWideningReasonsAreDistinct(t *testing.T) {
+	repo := newRevisionRepo(t)
+	head := commitRevision(t, repo, "head")
+	release := commitRevision(t, repo, "release")
+	base := func(evidence ReleaseEvidence) ResolutionResult {
+		t.Helper()
+		result, err := NewResolver(nil).Resolve(t.Context(), Request{
+			RepositoryID: "repo-1",
+			GitDir:       filepath.Join(repo, ".git"),
+			HeadSHA:      head,
+			Comparison: ProtectedBranchContext{
+				Ref:             "refs/heads/main",
+				ConfigurationID: "config-a",
+				ReleaseEvidence: evidence,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	available := func(repository, ref, configuration string) ReleaseEvidence {
+		return ReleaseEvidence{
+			Status: ReleaseEvidenceAvailable,
+			Snapshot: &ReleaseSnapshot{
+				ReleaseID:       "release-1",
+				RepositoryID:    repository,
+				Ref:             ref,
+				ConfigurationID: configuration,
+				CommitSHA:       release,
+				Authoritative:   true,
+				Successful:      true,
+			},
+		}
+	}
+
+	cases := []struct {
+		name   string
+		event  ReleaseEvidence
+		reason SelectionReason
+	}{
+		{name: "missing", event: ReleaseEvidence{Status: ReleaseEvidenceMissing}, reason: ReasonProtectedBaselineMissing},
+		{name: "unavailable", event: ReleaseEvidence{Status: ReleaseEvidenceUnavailable, Reason: "ledger unavailable"}, reason: ReasonProtectedBaselineUnavailable},
+		{name: "wrong repository", event: available("other", "refs/heads/main", "config-a"), reason: ReasonProtectedRepositoryMismatch},
+		{name: "wrong ref", event: available("repo-1", "refs/heads/release", "config-a"), reason: ReasonProtectedRefMismatch},
+		{name: "changed configuration", event: available("repo-1", "refs/heads/main", "config-b"), reason: ReasonProtectedConfigChanged},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			result := base(test.event)
+			if result.Outcome != OutcomeFullScope || result.Reason != test.reason || result.BaseSHA != "" {
+				t.Fatalf("result = %#v", result)
+			}
+		})
+	}
+}
+
 func TestResolveUnreadableHeadFailsWithoutAUsableBase(t *testing.T) {
 	repo := newRevisionRepo(t)
 	commitRevision(t, repo, "present")
@@ -136,6 +277,192 @@ func TestResolveProtectedFirstReleaseRequiresFullScope(t *testing.T) {
 	}
 }
 
+func TestResolveProtectedShallowHistoryRecoversPinnedRelease(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	_ = commitRevision(t, source, "failed run")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+	refsBefore, err := runGitOutputTest(target, "for-each-ref", "--format=%(refname)=%(objectname)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusBefore, err := runGitOutputTest(target, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := NewResolver(nil).Resolve(t.Context(), Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(target, ".git"),
+		HeadSHA:      head,
+		HistorySource: &HistorySource{
+			Location: source,
+		},
+		Comparison: ProtectedBranchContext{
+			Ref:             "refs/heads/main",
+			ConfigurationID: "config-a",
+			ReleaseEvidence: ReleaseEvidence{
+				Status: ReleaseEvidenceAvailable,
+				Snapshot: &ReleaseSnapshot{
+					ReleaseID:       "release-1",
+					RepositoryID:    "repo-1",
+					Ref:             "refs/heads/main",
+					ConfigurationID: "config-a",
+					CommitSHA:       release,
+					Authoritative:   true,
+					Successful:      true,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeUsableBase || result.BaseSHA != release || result.Reason != ReasonProtectedReleaseAncestor {
+		t.Fatalf("result = %#v", result)
+	}
+	if result.Fetch.Attempts == 0 || result.Fetch.Termination != FetchCompleted {
+		t.Fatalf("fetch = %#v", result.Fetch)
+	}
+	refsAfter, err := runGitOutputTest(target, "for-each-ref", "--format=%(refname)=%(objectname)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusAfter, err := runGitOutputTest(target, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refsAfter != refsBefore || statusAfter != statusBefore {
+		t.Fatalf("fetch changed caller state: refs %q -> %q, status %q -> %q", refsBefore, refsAfter, statusBefore, statusAfter)
+	}
+}
+
+func TestResolveHistoryPolicyAllowsOneRoundWithDefaultDepth(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	_ = commitRevision(t, source, "failed run")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+	request := protectedRequest(target, head, release, &HistorySource{Location: source})
+	request.Policy = HistoryPolicy{MaxRounds: 1}
+	result, err := NewResolver(nil).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeUsableBase || result.BaseSHA != release || result.Fetch.Attempts != 1 || len(result.Fetch.Depths) != 1 || result.Fetch.Depths[0] != 32 {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedShallowHistoryWithoutSourcePreservesIncompleteBaseline(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	_ = commitRevision(t, source, "failed run")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := NewResolver(nil).Resolve(t.Context(), protectedRequest(target, head, release, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonProtectedHistoryIncomplete || result.BaseSHA != "" || result.Fetch.Attempts != 0 {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedShallowHistoryExhaustsBoundedFetchBudget(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	for index := 0; index < 5; index++ {
+		commitRevision(t, source, "failed run "+string(rune('a'+index)))
+	}
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+
+	request := protectedRequest(target, head, release, &HistorySource{Location: source})
+	request.Policy = HistoryPolicy{MaxRounds: 2, Depths: []int{1, 2}}
+	result, err := NewResolver(nil).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonProtectedHistoryIncomplete || result.Fetch.Attempts != 2 || result.Fetch.Termination != FetchBudgetExhausted {
+		t.Fatalf("result = %#v", result)
+	}
+	if strings.Join(intStrings(result.Fetch.Depths), ",") != "1,2" {
+		t.Fatalf("fetch depths = %#v", result.Fetch.Depths)
+	}
+}
+
+func TestResolveProtectedShallowHistoryRecordsUnavailableSource(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+
+	request := protectedRequest(target, head, release, &HistorySource{Location: filepath.Join(t.TempDir(), "missing")})
+	result, err := NewResolver(nil).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonHistoryUnavailable || result.Fetch.Attempts != 1 || result.Fetch.Termination != FetchUnavailable {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedHistoryStopsOnCallerCancellationDuringFetch(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	runner := cancelOnFetchRunner{delegate: ExecGitRunner{}, cancel: cancel}
+	result, err := NewResolver(&runner).Resolve(ctx, protectedRequest(target, head, release, &HistorySource{Location: source}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeCanceled || result.Reason != ReasonCanceled || result.Fetch.Attempts != 1 || result.Fetch.Termination != FetchCanceled || runner.fetches != 1 {
+		t.Fatalf("result = %#v, runner = %#v", result, runner)
+	}
+}
+
 func newRevisionRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -173,6 +500,82 @@ func commitRevision(t *testing.T, repo, message string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(output)
+}
+
+func commitTreeWithParents(t *testing.T, repo, message string, parents ...string) string {
+	t.Helper()
+	tree, err := runGitOutputTest(repo, "write-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"commit-tree", strings.TrimSpace(tree)}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	args = append(args, "-m", message)
+	commit, err := runGitOutputTest(repo, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(commit)
+}
+
+func protectedRequest(target, head, release string, source *HistorySource) Request {
+	return Request{
+		RepositoryID:  "repo-1",
+		GitDir:        filepath.Join(target, ".git"),
+		HeadSHA:       head,
+		HistorySource: source,
+		Comparison: ProtectedBranchContext{
+			Ref:             "refs/heads/main",
+			ConfigurationID: "config-a",
+			ReleaseEvidence: ReleaseEvidence{
+				Status: ReleaseEvidenceAvailable,
+				Snapshot: &ReleaseSnapshot{
+					ReleaseID:       "release-1",
+					RepositoryID:    "repo-1",
+					Ref:             "refs/heads/main",
+					ConfigurationID: "config-a",
+					CommitSHA:       release,
+					Authoritative:   true,
+					Successful:      true,
+				},
+			},
+		},
+	}
+}
+
+type cancelOnFetchRunner struct {
+	delegate GitRunner
+	cancel   context.CancelFunc
+	fetches  int
+}
+
+type recordingGitRunner struct {
+	delegate GitRunner
+	commands [][]string
+}
+
+func (r *recordingGitRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	r.commands = append(r.commands, append([]string(nil), args...))
+	return r.delegate.Run(ctx, gitDir, args)
+}
+
+func (r *cancelOnFetchRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	if len(args) > 0 && args[0] == "fetch" {
+		r.fetches++
+		r.cancel()
+		return CommandResult{ExitCode: -1, Err: context.Canceled}
+	}
+	return r.delegate.Run(ctx, gitDir, args)
+}
+
+func intStrings(values []int) []string {
+	result := make([]string, len(values))
+	for index, value := range values {
+		result[index] = strconv.Itoa(value)
+	}
+	return result
 }
 
 func runGitTest(repo string, args ...string) error {

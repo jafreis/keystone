@@ -6,6 +6,11 @@ import (
 	"fmt"
 )
 
+// Resolve verifies the pinned head and the request's typed comparison context.
+// Expected discovery outcomes, including full-scope fallback, failure and
+// cancellation, are returned in ResolutionResult without an error. An error is
+// reserved for invalid resolver requests or policy values that cannot be
+// evaluated.
 func (r Resolver) Resolve(ctx context.Context, req Request) (ResolutionResult, error) {
 	if ctx == nil {
 		return ResolutionResult{}, errors.New("resolution context is nil")

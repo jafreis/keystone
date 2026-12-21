@@ -41,6 +41,9 @@ func defaultHistoryPolicy(policy HistoryPolicy) (HistoryPolicy, error) {
 	}
 	if len(policy.Depths) == 0 {
 		policy.Depths = []int{32, 128}
+		if len(policy.Depths) > policy.MaxRounds {
+			policy.Depths = policy.Depths[:policy.MaxRounds]
+		}
 	}
 	if len(policy.Depths) > policy.MaxRounds {
 		return HistoryPolicy{}, errors.New("history depths exceed max rounds")

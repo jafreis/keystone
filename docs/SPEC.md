@@ -34,6 +34,49 @@ For example, dev runs affected integration tests, staging runs a required functi
 
 Versioned keystone.yaml declares apiVersion, repository-relative workspace root, Bazel version/platform/options, discovery scope, artifact mappings (producer label, output group, media type, logical destination), named test categories (suite labels, affected or always), and an ordered stages array (name, required categories and optional advisory categories). For example, an OCI mapping for `//app:image` can target the logical destination `app-release`, with integration in dev and always-run smoke in prod. Reject unknown versions, duplicate stages, unknown categories, escaping paths and unapproved options. Resolve publication destinations and authorization from operator-managed policy. Snapshot effective configuration so a retry cannot adopt changed gates.
 
+### Phase 1 discovery configuration
+
+The Phase 1 local validator reads exactly `<repository>/keystone.yaml` and
+accepts this initial discovery projection:
+
+```yaml
+apiVersion: keystone/v1alpha1
+workspaceRoot: .
+bazel:
+  version: 9.3.3
+  platform: host
+  analysisFlags:
+    - --define=fixture_flavor=changed
+discovery:
+  scope: //cases:all
+```
+
+`workspaceRoot` is a normalized repository-relative path. It may be `.` or a
+nested directory, but may not be absolute, volume-qualified, backslash-based,
+or contain parent traversal. The resolved workspace must remain inside the
+repository and contain a regular `MODULE.bazel` marker. The configuration is a
+single YAML document no larger than 256 KiB; unknown fields, duplicate keys,
+aliases, merges, unsupported versions and wrong scalar or sequence types are
+invalid. A failed validation produces no usable configuration.
+
+`bazel.version` uses an explicit `major.minor.patch` release form. `platform`
+is either `host` or one explicit absolute Bazel label in the main or an
+apparent external repository. The initial analysis policy allows at most one
+of `--define=fixture_flavor=changed` and
+`--define=fixture_flavor=default`; omitted or empty `analysisFlags` is an
+explicit empty list. `discovery.scope` accepts one main-repository label,
+package rule scope such as `//cases:all`, or recursive scope `//...` or
+`//pkg/...`. Exclusions, external roots, wildcards, query expressions and
+malformed labels are rejected. Label existence and compatible-scope
+resolution belong to the later Bazel adapter.
+
+`keystone discover --validate-only` performs only this local validation and
+returns the effective version, workspace path, Bazel settings and scope as
+one JSON object. A valid invocation without `--validate-only` reports that
+discovery execution is unavailable until the adapter lands. Neither mode
+invokes Git, Bazel or Target Determinator and neither emits a selection
+manifest.
+
 ### Configurable test gates
 
 Project owners choose which tests block each stage in `keystone.yaml`. Each stage lists `required` categories and may list `advisory` categories. A category can contain a single Bazel test label or a suite. For example, dev can require integration tests and report experimental tests as advisory, while prod requires a smoke test against the sealed image. A category’s `affected` or `always` selection policy controls when it runs. Its stage assignment controls what happens on failure.

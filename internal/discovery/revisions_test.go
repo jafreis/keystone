@@ -649,6 +649,91 @@ func TestExternalRecoveryRequiresApprovedProtocolAndScratchCap(t *testing.T) {
 	}
 }
 
+func TestRecoveryStorageCapStopsTransferAndCleansScratch(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+	scratchRoot := filepath.Join(t.TempDir(), "scratch")
+	if err := os.Mkdir(scratchRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := &oversizedFetchRunner{delegate: ExecGitRunner{}, planned: 1 << 20}
+	request := protectedRequest(target, head, release, &HistorySource{Location: source})
+	request.Policy = HistoryPolicy{
+		MaxRounds:       1,
+		Depths:          []int{1},
+		MaxScratchBytes: 4 * 1024,
+		ScratchRoot:     scratchRoot,
+	}
+	result, err := NewResolver(runner).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonHistoryUnavailable || result.Fetch.Termination != FetchUnavailable {
+		t.Fatalf("result = %#v", result)
+	}
+	if runner.written >= runner.planned {
+		t.Fatalf("fetch wrote all %d bytes despite cap; wrote %d", runner.planned, runner.written)
+	}
+	entries, err := os.ReadDir(scratchRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("scratch entries remain after fallback: %#v", entries)
+	}
+}
+
+func TestResolveShallowPRPlausibleMergeBaseNeedsProofRecovery(t *testing.T) {
+	source := newRevisionRepo(t)
+	base := commitRevision(t, source, "common base")
+	if err := runGitTest(source, "branch", "destination"); err != nil {
+		t.Fatal(err)
+	}
+	destination := commitRevision(t, source, "destination change")
+	if err := runGitTest(source, "checkout", "-q", "-b", "feature", base); err != nil {
+		t.Fatal(err)
+	}
+	head := commitRevision(t, source, "feature change")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", source, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, ".git", "shallow"), []byte(base+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plausible, err := runGitOutputTest(target, "merge-base", head, destination)
+	if err != nil || strings.TrimSpace(plausible) != base {
+		t.Fatalf("local merge base = %q, err=%v; want plausible base %s", plausible, err, base)
+	}
+	request := Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(target, ".git"),
+		HeadSHA:      head,
+		Comparison:   PullRequestContext{DestinationSHA: destination},
+	}
+	result, err := NewResolver(nil).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonPRHistoryIncomplete || result.BaseSHA != "" {
+		t.Fatalf("unrecovered result = %#v", result)
+	}
+
+	request.HistorySource = &HistorySource{Location: source}
+	result, err = NewResolver(nil).Resolve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeUsableBase || result.BaseSHA != base || result.Reason != ReasonPRMergeBase || result.Fetch.Attempts == 0 {
+		t.Fatalf("recovered result = %#v", result)
+	}
+}
+
 func TestResolveProtectedShallowHistoryWithoutSourcePreservesIncompleteBaseline(t *testing.T) {
 	source := newRevisionRepo(t)
 	release := commitRevision(t, source, "released")
@@ -848,6 +933,37 @@ func (r staticCommandRunner) Run(context.Context, string, []string) CommandResul
 
 type proofDeadlineRunner struct {
 	delegate GitRunner
+}
+
+type oversizedFetchRunner struct {
+	delegate GitRunner
+	planned  int64
+	written  int64
+}
+
+func (r *oversizedFetchRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	if !containsGitCommand(args, "fetch") {
+		return r.delegate.Run(ctx, gitDir, args)
+	}
+	file, err := os.OpenFile(filepath.Join(gitDir, "oversized.pack"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return CommandResult{ExitCode: -1, Err: err}
+	}
+	defer file.Close()
+	chunk := bytes.Repeat([]byte{0x5a}, 1024)
+	for r.written < r.planned {
+		select {
+		case <-ctx.Done():
+			return CommandResult{ExitCode: -1, Err: ctx.Err()}
+		default:
+		}
+		if _, err := file.Write(chunk); err != nil {
+			return CommandResult{ExitCode: -1, Err: err}
+		}
+		r.written += int64(len(chunk))
+		time.Sleep(time.Millisecond)
+	}
+	return CommandResult{ExitCode: 0}
 }
 
 func (r *proofDeadlineRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {

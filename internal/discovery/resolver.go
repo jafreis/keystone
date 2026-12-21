@@ -19,6 +19,9 @@ func (r Resolver) Resolve(ctx context.Context, req Request) (ResolutionResult, e
 	if err != nil {
 		return ResolutionResult{}, err
 	}
+	if r.Runner == nil {
+		r.Runner = ExecGitRunner{MaxOutputBytes: policy.MaxOutputBytes}
+	}
 	if req.RepositoryID == "" || req.GitDir == "" || req.Comparison == nil {
 		return ResolutionResult{}, errors.New("repository identity, Git directory and comparison are required")
 	}

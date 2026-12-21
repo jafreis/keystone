@@ -175,12 +175,12 @@ func (r Resolver) pullRequestProof(ctx context.Context, req Request, format obje
 	if err != nil {
 		return proofResult{}, err
 	}
+	if shallow {
+		return proofResult{outcome: OutcomeFullScope, reason: ReasonPRHistoryIncomplete, diagnostic: "repository history is shallow", incomplete: true}, nil
+	}
 	bases, err := r.mergeBases(ctx, req.GitDir, req.HeadSHA, destination, format)
 	if err != nil {
 		return proofResult{outcome: OutcomeFailed, reason: ReasonGraphError, diagnostic: sanitizeDiagnostic(err.Error()), fatal: true}, nil
-	}
-	if shallow {
-		return proofResult{outcome: OutcomeFullScope, reason: ReasonPRHistoryIncomplete, diagnostic: "repository history is shallow", incomplete: true}, nil
 	}
 	switch len(bases) {
 	case 0:
@@ -325,12 +325,12 @@ func (r Resolver) protectedBranchProof(ctx context.Context, req Request, format 
 	if err != nil {
 		return proofResult{}, err
 	}
+	if shallow {
+		return proofResult{outcome: OutcomeFullScope, reason: ReasonProtectedHistoryIncomplete, diagnostic: "repository history is shallow", incomplete: true}, nil
+	}
 	ancestor, err := r.isAncestor(ctx, req.GitDir, candidate, req.HeadSHA)
 	if err != nil {
 		return proofResult{outcome: OutcomeFailed, reason: ReasonGraphError, diagnostic: sanitizeDiagnostic(err.Error()), fatal: true}, nil
-	}
-	if shallow {
-		return proofResult{outcome: OutcomeFullScope, reason: ReasonProtectedHistoryIncomplete, diagnostic: "repository history is shallow", incomplete: true}, nil
 	}
 	if !ancestor {
 		return proofResult{outcome: OutcomeFullScope, reason: ReasonProtectedNotAncestor, diagnostic: "released commit is not an ancestor of the pinned head"}, nil

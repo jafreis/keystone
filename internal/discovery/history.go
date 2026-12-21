@@ -69,6 +69,11 @@ func validateHistorySource(source HistorySource) error {
 	if scheme == "" {
 		return nil
 	}
+	switch scheme {
+	case "file", "git", "ssh", "http", "https":
+	default:
+		return fmt.Errorf("history source protocol %q is not supported", sanitizeDiagnostic(scheme))
+	}
 	allowed := false
 	for _, protocol := range source.AllowedProtocols {
 		if strings.EqualFold(protocol, scheme) {

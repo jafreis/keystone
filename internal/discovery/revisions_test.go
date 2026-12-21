@@ -3,6 +3,7 @@ package discovery
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,6 +177,81 @@ func TestResolvePullRequestWithCrissCrossHistoryWidening(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.Outcome != OutcomeFullScope || result.Reason != ReasonPRAmbiguousMergeBase || result.BaseSHA != "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedCompleteHistoryNonAncestorUsesFullScope(t *testing.T) {
+	repo := newRevisionRepo(t)
+	release := commitRevision(t, repo, "released")
+	if err := runGitTest(repo, "checkout", "-q", "--orphan", "rewritten"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(repo, "rm", "-q", "-r", "--cached", "."); err != nil {
+		t.Fatal(err)
+	}
+	head := commitRevision(t, repo, "rewritten head")
+
+	result, err := NewResolver(nil).Resolve(t.Context(), protectedRequest(repo, head, release, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFullScope || result.Reason != ReasonProtectedNotAncestor || result.BaseSHA != "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveProtectedReleaseEqualToHeadIsUsable(t *testing.T) {
+	repo := newRevisionRepo(t)
+	head := commitRevision(t, repo, "released and current")
+
+	result, err := NewResolver(nil).Resolve(t.Context(), protectedRequest(repo, head, head, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeUsableBase || result.BaseSHA != head || result.Reason != ReasonProtectedReleaseAncestor {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveMalformedMergeBaseOutputFailsClosed(t *testing.T) {
+	repo := newRevisionRepo(t)
+	base := commitRevision(t, repo, "base")
+	head := commitRevision(t, repo, "head")
+	runner := &malformedMergeBaseRunner{delegate: ExecGitRunner{}}
+
+	result, err := NewResolver(runner).Resolve(t.Context(), Request{
+		RepositoryID: "repo-1",
+		GitDir:       filepath.Join(repo, ".git"),
+		HeadSHA:      head,
+		Comparison:   PullRequestContext{DestinationSHA: base},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFailed || result.Reason != ReasonGraphError || result.BaseSHA != "" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestResolveUnreadableHeadAfterHistoryRecoveryFailsClosed(t *testing.T) {
+	source := newRevisionRepo(t)
+	release := commitRevision(t, source, "released")
+	_ = commitRevision(t, source, "failed run")
+	head := commitRevision(t, source, "head")
+	target := filepath.Join(t.TempDir(), "checkout")
+	if err := runGitTest(source, "branch", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitTest(filepath.Dir(target), "clone", "--no-local", "--depth=1", source, target); err != nil {
+		t.Fatal(err)
+	}
+	runner := &headDisappearsAfterFetchRunner{delegate: ExecGitRunner{}, head: head}
+	result, err := NewResolver(runner).Resolve(t.Context(), protectedRequest(target, head, release, &HistorySource{Location: source}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeFailed || result.Reason != ReasonHeadUnreadable || result.BaseSHA != "" {
 		t.Fatalf("result = %#v", result)
 	}
 }
@@ -554,6 +630,35 @@ type cancelOnFetchRunner struct {
 type recordingGitRunner struct {
 	delegate GitRunner
 	commands [][]string
+}
+
+type malformedMergeBaseRunner struct {
+	delegate GitRunner
+}
+
+func (r *malformedMergeBaseRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	if len(args) > 1 && args[0] == "merge-base" && args[1] == "--all" {
+		return CommandResult{Stdout: []byte("not-an-object-id\n"), ExitCode: 0}
+	}
+	return r.delegate.Run(ctx, gitDir, args)
+}
+
+type headDisappearsAfterFetchRunner struct {
+	delegate GitRunner
+	head     string
+	fetched  bool
+}
+
+func (r *headDisappearsAfterFetchRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	if len(args) > 0 && args[0] == "fetch" {
+		result := r.delegate.Run(ctx, gitDir, args)
+		r.fetched = true
+		return result
+	}
+	if r.fetched && len(args) == 3 && args[0] == "cat-file" && args[1] == "-t" && args[2] == r.head {
+		return CommandResult{ExitCode: 128, Err: errors.New("missing object")}
+	}
+	return r.delegate.Run(ctx, gitDir, args)
 }
 
 func (r *recordingGitRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {

@@ -69,6 +69,8 @@ type HistoryPolicy struct {
 	Depths          []int
 	RecoveryTimeout time.Duration
 	MaxOutputBytes  int
+	MaxScratchBytes int64
+	ScratchRoot     string
 }
 
 type Request struct {
@@ -107,6 +109,8 @@ const (
 	ReasonProtectedEvidenceInvalid     SelectionReason = "protected_evidence_invalid"
 	ReasonProtectedNotAncestor         SelectionReason = "protected_release_not_ancestor"
 	ReasonProtectedHistoryIncomplete   SelectionReason = "protected_history_incomplete"
+	ReasonPRInvalidBaseline            SelectionReason = "pr_invalid_baseline"
+	ReasonProtectedInvalidBaseline     SelectionReason = "protected_invalid_baseline"
 	ReasonDestinationUnreadable        SelectionReason = "destination_unreadable"
 	ReasonHeadUnreadable               SelectionReason = "head_unreadable"
 	ReasonInvalidHead                  SelectionReason = "invalid_head"

@@ -127,7 +127,18 @@ func (r Resolver) fetchHistory(ctx context.Context, req Request, source HistoryS
 		source.Location,
 	}
 	arguments = append(arguments, ids...)
-	result := r.gitRunner().Run(ctx, req.GitDir, arguments)
+	fetchContext, cancel := context.WithCancel(ctx)
+	watchErrors := make(chan error, 1)
+	watchDone := make(chan struct{})
+	go watchScratchStorage(fetchContext, req.GitDir, req.Policy.MaxScratchBytes, cancel, watchErrors, watchDone)
+	result := r.gitRunner().Run(fetchContext, req.GitDir, arguments)
+	cancel()
+	<-watchDone
+	select {
+	case watchErr := <-watchErrors:
+		return watchErr
+	default:
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -355,6 +366,9 @@ func boundedDirectorySize(root string, limit int64) (int64, error) {
 	var total int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
 			return err
 		}
 		if entry.IsDir() {
@@ -362,6 +376,9 @@ func boundedDirectorySize(root string, limit int64) (int64, error) {
 		}
 		info, err := entry.Info()
 		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
 			return err
 		}
 		total += info.Size()
@@ -371,4 +388,31 @@ func boundedDirectorySize(root string, limit int64) (int64, error) {
 		return nil
 	})
 	return total, err
+}
+
+func watchScratchStorage(ctx context.Context, root string, limit int64, cancel context.CancelFunc, errors chan<- error, done chan<- struct{}) {
+	defer close(done)
+	check := func() bool {
+		if _, err := boundedDirectorySize(root, limit); err != nil {
+			errors <- err
+			cancel()
+			return true
+		}
+		return false
+	}
+	if check() {
+		return
+	}
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if check() {
+				return
+			}
+		}
+	}
 }

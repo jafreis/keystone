@@ -36,8 +36,8 @@ func defaultHistoryPolicy(policy HistoryPolicy) (HistoryPolicy, error) {
 	if policy.RecoveryTimeout < 0 || policy.RecoveryTimeout > defaultRecoveryLimit {
 		return HistoryPolicy{}, errors.New("history recovery timeout must be between 0 and 15 seconds")
 	}
-	if policy.MaxOutputBytes < 1024 || policy.MaxOutputBytes > defaultMaxOutputBytes {
-		return HistoryPolicy{}, errors.New("history output limit must be between 1024 and 65536 bytes")
+	if policy.MaxOutputBytes < 1 || policy.MaxOutputBytes > defaultMaxOutputBytes {
+		return HistoryPolicy{}, errors.New("history output limit must be between 1 and 65536 bytes")
 	}
 	if len(policy.Depths) == 0 {
 		policy.Depths = []int{32, 128}

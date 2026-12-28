@@ -211,10 +211,11 @@ func WriteManifest(path string, manifest Manifest) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// sortedLabels returns a sorted copy of labels, used by the selector before
-// validation so the encoder never sees an unsorted list.
+// sortedLabels returns a sorted, non-nil copy of labels. The selector uses it
+// before validation, so an empty selection still encodes as an array.
 func sortedLabels(labels []string) []string {
-	copied := append([]string(nil), labels...)
+	copied := make([]string, len(labels))
+	copy(copied, labels)
 	sort.Strings(copied)
 	return copied
 }

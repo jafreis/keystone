@@ -151,15 +151,16 @@ func shutdownBazel(ctx context.Context, env bazelEnvironment, timeout time.Durat
 	defer cancel()
 	args := append(env.startupArgs(), "shutdown")
 	result := runProcess(shutdownContext, processSpec{
-		Binary:    env.Binary,
-		Args:      args,
-		Dir:       env.Workspace,
-		Env:       env.Env,
-		MaxStdout: shutdownOutput,
-		MaxStderr: shutdownOutput,
+		Binary:     env.Binary,
+		Args:       args,
+		Dir:        env.Workspace,
+		Env:        env.Env,
+		MaxStdout:  shutdownOutput,
+		MaxStderr:  shutdownOutput,
+		StderrTail: toolDiagnosticTail,
 	})
 	if result.Err != nil || result.ExitCode != 0 {
-		return commandFailure(result, "bazel shutdown")
+		return toolFailure(result, "bazel shutdown")
 	}
 	return nil
 }

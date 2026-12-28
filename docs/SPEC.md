@@ -114,12 +114,22 @@ Execution follows this order:
    sorted and deduplicated. An empty output is a valid empty selection.
 8. Stop Bazel on every path that started it, using `bazel shutdown` with the
    same output user root. Then remove the scratch tree, including read-only
-   Bazel directories. Only then write the manifest.
+   Bazel directories. Only then write the manifest. A failed shutdown or
+   removal is a cleanup warning: stderr reports its sanitized cause, and the
+   manifest is still written. A cancel that arrives during cleanup still
+   writes no manifest.
 
 Stdout carries one JSON receipt: the manifest path, its SHA-256, the mode,
 the reason and the label count. Exit codes are 0 for a written manifest, 1
 for a failed or canceled discovery, and 2 for a usage error. Cancellation
 from a signal follows the same path.
+
+Stderr carries, in order, the resolved line, a `keystone: full scope` line
+when a full selection has a diagnostic, and any `keystone: warning:` cleanup
+lines. Diagnostics are sanitized and capped at 256 bytes. For Bazel and Target
+Determinator failures, the diagnostic is the last `ERROR:` line of stderr,
+because their progress output comes first. None of these lines enters the
+manifest or the receipt.
 
 The argument vector is built without a shell:
 
@@ -188,7 +198,13 @@ repository-controlled URLs, so Keystone selects the full scope instead.
 
 Proposed limits, to be tuned later: checkout 5 minutes, scope query 10
 minutes, Target Determinator 30 minutes, Bazel shutdown 30 seconds, label
-output 16 MiB and diagnostics 64 KiB. Bazel and Target Determinator receive a
+output 16 MiB, reachable-history listing 16 MiB, and comparison stderr 64 KiB
+of head plus 4 KiB of tail. The checkout limit covers the repository lookup,
+revision resolution, head checkout and base preparation. A deadline in the
+repository lookup or revision resolution fails the run with no manifest. A
+deadline in base preparation falls back to full scope as `base_unavailable`
+or `comparison_failed`. The Target Determinator limit also covers the head
+check after the run, and a deadline there is `comparison_timeout`. Bazel and Target Determinator receive a
 scratch `HOME`, so private registry credentials and user Git configuration
 are unavailable and a private module fetch fails the scope query. LFS
 pointers and partial clones are unsupported.

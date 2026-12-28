@@ -198,6 +198,9 @@ func executeDiscovery(ctx context.Context, repository string, options executionO
 			}
 			fmt.Fprintf(stderr, "keystone: resolved head %s base %s reason %s\n", options.head, base, resolution.Reason)
 		},
+		Warning: func(message string) {
+			fmt.Fprintf(stderr, "keystone: warning: %s\n", message)
+		},
 		FullScopeDiagnostic: func(reason discovery.SelectionReason, diagnostic string) {
 			fmt.Fprintf(stderr, "keystone: full scope %s: %s\n", reason, diagnostic)
 		},

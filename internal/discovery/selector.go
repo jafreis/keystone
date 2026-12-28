@@ -55,6 +55,9 @@ type SelectRequest struct {
 	// full-scope selection that has one. The manifest carries only the reason.
 	FullScopeDiagnostic func(reason SelectionReason, diagnostic string)
 
+	// Warning, when set, reports a sanitized cleanup failure. The manifest is still
+	// valid, so a cleanup failure never changes the result.
+	Warning func(message string)
 	// gitRunner, when set, replaces the Git process runner. Tests use it to stall a
 	// step and check that it has a deadline.
 	gitRunner GitRunner
@@ -91,7 +94,16 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer func() { _ = removeReadOnlyTree(layout.Root) }()
+	warn := func(err error) {
+		if req.Warning != nil {
+			req.Warning("cleanup failed: " + sanitizeDiagnostic(err.Error()))
+		}
+	}
+	defer func() {
+		if err := removeReadOnlyTree(layout.Root); err != nil {
+			warn(err)
+		}
+	}()
 
 	var environment bazelEnvironment
 	bazelStarted := false
@@ -100,7 +112,9 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 	// path that started Bazel, including caller cancellation.
 	defer func() {
 		if bazelStarted {
-			_ = shutdownBazel(context.WithoutCancel(ctx), environment, limits.Shutdown)
+			if err := shutdownBazel(context.WithoutCancel(ctx), environment, limits.Shutdown); err != nil {
+				warn(err)
+			}
 		}
 	}()
 

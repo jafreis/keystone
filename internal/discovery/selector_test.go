@@ -654,6 +654,24 @@ func TestSelectTargetDeterminatorDiagnosticIsTheLastErrorLine(t *testing.T) {
 	}
 }
 
+func TestSelectWarnsWhenBazelShutdownFailsButKeepsTheManifest(t *testing.T) {
+	fx := newSelectorFixture(t)
+	fx.shutdownBody = "echo 'server refused to stop' >&2\nexit 3\n"
+	var warnings []string
+	request := fx.request()
+	request.Warning = func(message string) { warnings = append(warnings, message) }
+	manifest, err := Select(t.Context(), request)
+	if err != nil {
+		t.Fatalf("Select() error = %v; a cleanup failure must not fail a complete run", err)
+	}
+	if manifest.Selection.Mode != "affected" {
+		t.Fatalf("selection = %#v, want the affected manifest", manifest.Selection)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "bazel shutdown failed") || !strings.Contains(warnings[0], "server refused to stop") {
+		t.Fatalf("warnings = %#v, want the sanitized shutdown failure", warnings)
+	}
+}
+
 func TestSelectLimitsDefaultToTheProposedBounds(t *testing.T) {
 	limits := DefaultSelectLimits()
 	want := fmt.Sprintf("%v %v %v %v", 5*time.Minute, 10*time.Minute, 30*time.Minute, 30*time.Second)

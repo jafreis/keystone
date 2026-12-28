@@ -71,11 +71,11 @@ func TestRunValidateOnlyWritesOneJSONObject(t *testing.T) {
 	}
 }
 
-func TestRunValidDiscoveryWithoutValidationReportsUnavailable(t *testing.T) {
+func TestRunDiscoverWithoutExecutionFlagsIsAUsageError(t *testing.T) {
 	root := makeCLIRepo(t, cliConfig)
 	var stdout, stderr strings.Builder
 	code := run([]string{"discover", "--repo", root}, &stdout, &stderr)
-	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "execution unavailable") {
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--head is required") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }

@@ -52,6 +52,8 @@ def git_test_environment() -> dict[str, str]:
 
 
 class CommitMessageRangeTests(unittest.TestCase):
+    OBJECT_FORMAT = "sha1"
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="keystone-commit-range-")
         self.root = Path(self.temp.name)
@@ -65,7 +67,7 @@ class CommitMessageRangeTests(unittest.TestCase):
         self.capture = self.root / "messages.jsonl"
 
         subprocess.run(
-            ["git", "init", "--initial-branch=main"],
+            ["git", "init", "--initial-branch=main", f"--object-format={self.OBJECT_FORMAT}"],
             cwd=self.repo,
             env=git_test_environment(),
             check=True,
@@ -253,6 +255,26 @@ class CommitMessageRangeTests(unittest.TestCase):
         self.assertNotEqual(unrelated.returncode, 0)
         self.assertIn("no common history", unrelated.stderr)
         self.assertEqual(self.captured_messages(), [])
+
+    def test_zero_object_ids_of_either_length_are_rejected(self) -> None:
+        for zero in ("0" * 40, "0" * 64):
+            with self.subTest(zero=len(zero)):
+                for base, head in ((zero, "HEAD"), ("HEAD", zero)):
+                    result = self.run_helper(base, head)
+
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("zero object IDs", result.stderr)
+        self.assertEqual(self.captured_messages(), [])
+
+
+class Sha256CommitMessageRangeTests(CommitMessageRangeTests):
+    """Run the same range cases in a repository with SHA-256 object IDs."""
+
+    OBJECT_FORMAT = "sha256"
+
+    def test_fixture_uses_sha256_object_ids(self) -> None:
+        self.assertEqual(len(self.base), 64)
+        self.assertEqual(self.git("rev-parse", "--show-object-format"), "sha256")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,11 @@ fi
 
 base_ref=$1
 head_ref=$2
-zero_sha=0000000000000000000000000000000000000000
+
+# A zero object ID is 40 hex digits in SHA-1 repositories and 64 in SHA-256.
+is_zero_object_id() {
+  [[ $1 =~ ^(0{40}|0{64})$ ]]
+}
 
 if [[ -z $base_ref || -z $head_ref ]]; then
   printf 'error: both BASE_REF and HEAD_REF are required\n' >&2
@@ -22,7 +26,7 @@ if [[ -z $base_ref || -z $head_ref ]]; then
   exit 2
 fi
 
-if [[ $base_ref == "$zero_sha" || $head_ref == "$zero_sha" ]]; then
+if is_zero_object_id "$base_ref" || is_zero_object_id "$head_ref"; then
   printf 'error: zero object IDs are not valid commit range refs\n' >&2
   exit 1
 fi

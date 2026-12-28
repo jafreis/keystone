@@ -345,6 +345,36 @@ class CertifyTest(unittest.TestCase):
                 "//cases:direct\nnot a label\n", {"//cases:direct"}
             )
 
+    def _expected_document(self):
+        return certify._load_json(REPOSITORY / "testdata/discovery/expected.json")
+
+    def test_expected_scope_labels_are_read_from_expected_json(self):
+        document = self._expected_document()
+        expected = certify._validate_expected(document)
+        self.assertEqual(expected["scope_labels"], set(document["scope_labels"]))
+        self.assertEqual(len(expected["scope_labels"]), 7)
+
+    def test_expected_scope_labels_must_be_sorted_unique_and_complete(self):
+        document = self._expected_document()
+        scope = document["scope_labels"]
+        bad_lists = {
+            "unsorted": [scope[1], scope[0], *scope[2:]],
+            "duplicated": [scope[0], scope[0], *scope[2:]],
+            "missing an expected label": sorted(
+                [label for label in scope if label != "//cases:direct"]
+                + ["//cases:outside"]
+            ),
+            "missing the unrelated label": sorted(
+                [label for label in scope if label != "//cases:unrelated"]
+                + ["//cases:outside"]
+            ),
+        }
+        for name, labels in bad_lists.items():
+            with self.subTest(name=name):
+                document["scope_labels"] = labels
+                with self.assertRaises(certify.CertificationError):
+                    certify._validate_expected(document)
+
 
 if __name__ == "__main__":
     unittest.main()

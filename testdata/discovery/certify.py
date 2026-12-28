@@ -328,17 +328,28 @@ def _validate_expected(expected: Mapping[str, Any]) -> dict[str, Any]:
     if set(by_name) != {"changed", "default"}:
         raise CertificationError("expected changed and default configurations")
 
-    scope_labels = set(by_name["changed"]["expected_labels"]) | set(
-        by_name["default"]["expected_labels"]
-    )
-    scope_labels.add("//cases:unrelated")
+    scope_labels = _require_string_list(expected, "scope_labels", "expected")
+    if scope_labels != sorted(set(scope_labels)):
+        raise CertificationError("expected.scope_labels must be sorted and unique")
     if len(scope_labels) != 7:
         raise CertificationError("expected seven labels in the compatible scope")
+    if "//cases:unrelated" not in scope_labels:
+        raise CertificationError("expected.scope_labels must include //cases:unrelated")
+    missing = {
+        label
+        for name in ("changed", "default")
+        for label in by_name[name]["expected_labels"]
+        if label not in scope_labels
+    }
+    if missing:
+        raise CertificationError(
+            f"expected.scope_labels omits expected labels: {sorted(missing)}"
+        )
     return {
         "scope": scope,
         "startup_flags": startup_flags,
         "configurations": by_name,
-        "scope_labels": scope_labels,
+        "scope_labels": set(scope_labels),
     }
 
 

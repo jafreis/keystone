@@ -518,6 +518,38 @@ func waitForFileThenCancel(path string, cancel context.CancelFunc) {
 	cancel()
 }
 
+func TestSelectReportsFallbackDiagnosticOutsideTheManifest(t *testing.T) {
+	fx := newSelectorFixture(t)
+	fx.tdBody = "echo 'unknown target determinator flag' >&2\nexit 1\n"
+	var reasons []SelectionReason
+	var diagnostics []string
+	request := fx.request()
+	request.FullScopeDiagnostic = func(reason SelectionReason, diagnostic string) {
+		reasons = append(reasons, reason)
+		diagnostics = append(diagnostics, diagnostic)
+	}
+	manifest, err := Select(t.Context(), request)
+	if err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if manifest.Selection.Mode != "full" || manifest.Selection.Reason != string(ReasonComparisonFailed) {
+		t.Fatalf("selection = %#v, want full scope for comparison_failed", manifest.Selection)
+	}
+	if len(reasons) != 1 || reasons[0] != ReasonComparisonFailed {
+		t.Fatalf("Fallback reasons = %#v, want one comparison_failed report", reasons)
+	}
+	if !strings.Contains(diagnostics[0], "unknown target determinator flag") {
+		t.Fatalf("Fallback diagnostic = %q, want the Target Determinator stderr", diagnostics[0])
+	}
+	data, err := manifest.MarshalCanonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "unknown target determinator flag") {
+		t.Fatal("the fallback diagnostic leaked into the manifest")
+	}
+}
+
 func TestSelectLimitsDefaultToTheProposedBounds(t *testing.T) {
 	limits := DefaultSelectLimits()
 	want := fmt.Sprintf("%v %v %v %v", 5*time.Minute, 10*time.Minute, 30*time.Minute, 30*time.Second)

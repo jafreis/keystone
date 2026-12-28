@@ -239,6 +239,33 @@ func TestDiscoverWritesManifestAndReceipt(t *testing.T) {
 	requireScratchRemoved(t, fx)
 }
 
+func TestDiscoverReportsFullScopeDiagnosticOnStderrOnly(t *testing.T) {
+	fx := newDiscoveryFixture(t)
+	fx.writeTools(t, "echo 'unknown target determinator flag' >&2\nexit 1\n")
+	fx.useFakeToolchain(t)
+	manifest := filepath.Join(t.TempDir(), "selection.json")
+	var stdout, stderr strings.Builder
+	if code := run(fx.discoverArgs(manifest), &stdout, &stderr); code != 0 {
+		t.Fatalf("run() code = %d, stderr = %q", code, stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "resolved head") ||
+		!strings.HasPrefix(lines[1], "keystone: full scope comparison_failed: ") ||
+		!strings.Contains(lines[1], "unknown target determinator flag") {
+		t.Fatalf("stderr = %q, want the resolved line then the full-scope diagnostic", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "unknown target determinator flag") {
+		t.Fatalf("stdout = %q; the diagnostic belongs on stderr only", stdout.String())
+	}
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "unknown target determinator flag") {
+		t.Fatal("the diagnostic leaked into the manifest")
+	}
+}
+
 func TestDiscoverIgnoresUncommittedConfigurationEdits(t *testing.T) {
 	fx := newDiscoveryFixture(t)
 	fx.useFakeToolchain(t)

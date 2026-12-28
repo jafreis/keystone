@@ -51,6 +51,9 @@ type SelectRequest struct {
 	// Resolved, when set, runs after the revisions are resolved and before any
 	// tool runs. The CLI uses it to write the required stderr line.
 	Resolved func(ResolutionResult)
+	// FullScopeDiagnostic, when set, reports a sanitized diagnostic for a successful
+	// full-scope selection that has one. The manifest carries only the reason.
+	FullScopeDiagnostic func(reason SelectionReason, diagnostic string)
 
 	ensureBase func(context.Context, checkout, string) error
 }
@@ -179,7 +182,7 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 		return Manifest{}, cancelOr(ctx, err, "scope resolution failed")
 	}
 
-	mode, reason := "full", resolution.Reason
+	mode, reason, diagnostic := "full", resolution.Reason, resolution.Diagnostic
 	selected := scopeLabels
 	var baseSHA *string
 	if resolution.Outcome == OutcomeUsableBase {
@@ -202,10 +205,10 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 		if err != nil {
 			return Manifest{}, canceledOr(ctx, err)
 		}
-		if fallback == "" {
+		if fallback.reason == "" {
 			mode, reason, selected = "affected", resolution.Reason, labels
 		} else {
-			reason = fallback
+			reason, diagnostic = fallback.reason, fallback.diagnostic
 		}
 	}
 
@@ -241,6 +244,9 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, fmt.Errorf("discovery produced an invalid manifest: %w", err)
 	}
+	if mode == "full" && diagnostic != "" && req.FullScopeDiagnostic != nil {
+		req.FullScopeDiagnostic(reason, diagnostic)
+	}
 	return manifest, nil
 }
 
@@ -257,49 +263,54 @@ type decision struct {
 	timeout     time.Duration
 }
 
-// decideAffected returns a fallback reason, or the affected labels when Target
+// fallbackOutcome is a full-scope reason with a sanitized diagnostic for the
+// operator. The diagnostic never reaches the manifest. An empty reason means
+// Target Determinator produced the affected labels.
+type fallbackOutcome struct {
+	reason     SelectionReason
+	diagnostic string
+}
+
+// fallbackFor reports a failure as a fallback, unless the caller canceled. Caller
+// cancellation is the only failure that stops selection.
+func fallbackFor(ctx context.Context, reason SelectionReason, err error) (fallbackOutcome, []string, error) {
+	if ctx.Err() != nil {
+		return fallbackOutcome{}, nil, ctx.Err()
+	}
+	return fallbackOutcome{reason: reason, diagnostic: sanitizeDiagnostic(err.Error())}, nil, nil
+}
+
+// decideAffected returns a fallback outcome, or the affected labels when Target
 // Determinator succeeded. Caller cancellation is the only error.
-func (r Resolver) decideAffected(ctx context.Context, d decision) (SelectionReason, []string, error) {
+func (r Resolver) decideAffected(ctx context.Context, d decision) (fallbackOutcome, []string, error) {
 	if err := d.ensure(ctx, d.checkout, d.base); err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		return ReasonBaseUnavailable, nil, nil
+		return fallbackFor(ctx, ReasonBaseUnavailable, err)
 	}
 	headConfig, err := r.treeEntry(ctx, d.checkout, d.checkout.headSHA, "keystone.yaml")
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		return ReasonBaseUnavailable, nil, nil
+		return fallbackFor(ctx, ReasonBaseUnavailable, err)
 	}
 	baseConfig, err := r.treeEntry(ctx, d.checkout, d.base, "keystone.yaml")
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		return ReasonBaseUnavailable, nil, nil
+		return fallbackFor(ctx, ReasonBaseUnavailable, err)
 	}
-	if baseConfig == "" || baseConfig != headConfig {
-		return ReasonConfigurationChanged, nil, nil
+	if baseConfig == "" {
+		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml is absent at the base"}, nil, nil
+	}
+	if baseConfig != headConfig {
+		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml differs between base and head"}, nil, nil
 	}
 	for _, revision := range []string{d.base, d.checkout.headSHA} {
 		entry, err := r.treeEntry(ctx, d.checkout, revision, ".gitmodules")
 		if err != nil {
-			if ctx.Err() != nil {
-				return "", nil, ctx.Err()
-			}
-			return ReasonBaseUnavailable, nil, nil
+			return fallbackFor(ctx, ReasonBaseUnavailable, err)
 		}
 		if entry != "" {
-			return ReasonSubmodulesUnsupported, nil, nil
+			return fallbackOutcome{reason: ReasonSubmodulesUnsupported, diagnostic: ".gitmodules is present at the base or head"}, nil, nil
 		}
 	}
 	if err := r.resetCheckout(ctx, d.checkout); err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		return ReasonComparisonFailed, nil, nil
+		return fallbackFor(ctx, ReasonComparisonFailed, err)
 	}
 	result, err := r.runComparison(ctx, d.checkout, comparisonSpec{
 		TargetDeterminator: d.targetPath,
@@ -311,12 +322,12 @@ func (r Resolver) decideAffected(ctx context.Context, d decision) (SelectionReas
 		ScopeLabels:        d.scopeLabels,
 	})
 	if err != nil {
-		return "", nil, err
+		return fallbackOutcome{}, nil, err
 	}
 	if result.Reason != "" {
-		return result.Reason, nil, nil
+		return fallbackOutcome{reason: result.Reason, diagnostic: result.Diagnostic}, nil, nil
 	}
-	return "", result.Labels, nil
+	return fallbackOutcome{}, result.Labels, nil
 }
 
 func validateSelectRequest(req SelectRequest) error {

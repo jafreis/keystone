@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 
@@ -90,9 +91,15 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		writeUsageError(stderr, fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
 		return 2
 	}
+	repositoryIDSet := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "repository-id" {
+			repositoryIDSet = true
+		}
+	})
 
 	if validateOnly {
-		if execution.any() {
+		if execution.any() || repositoryIDSet {
 			writeUsageError(stderr, "--validate-only cannot be combined with execution flags")
 			return 2
 		}
@@ -100,6 +107,10 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if message := execution.missing(); message != "" {
 		writeUsageError(stderr, message)
+		return 2
+	}
+	if err := discovery.ValidateRepositoryID(execution.repositoryID); err != nil {
+		writeUsageError(stderr, fmt.Sprintf("--repository-id is invalid: %s", err))
 		return 2
 	}
 	return executeDiscovery(ctx, repository, execution, stdout, stderr)
@@ -160,6 +171,11 @@ func validateDiscovery(repository string, stdout, stderr io.Writer) int {
 func executeDiscovery(ctx context.Context, repository string, options executionOptions, stdout, stderr io.Writer) int {
 	if _, err := os.Lstat(options.manifest); err == nil {
 		fmt.Fprintf(stderr, "keystone: manifest %s already exists\n", options.manifest)
+		return 1
+	}
+	directory := filepath.Dir(options.manifest)
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		fmt.Fprintf(stderr, "keystone: manifest directory %s is not usable\n", directory)
 		return 1
 	}
 	toolchain, err := hostToolchain()

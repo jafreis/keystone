@@ -85,13 +85,22 @@ func (m Manifest) MarshalCanonical() ([]byte, error) {
 }
 
 // Validate checks the manifest against the fields and invariants in the
+// ValidateRepositoryID reports whether id can name a repository in a manifest.
+// The CLI and the manifest share this rule.
+func ValidateRepositoryID(id string) error {
+	if len(id) == 0 || len(id) > maxRepositoryIDLen || !repositoryIDPattern.MatchString(id) {
+		return errors.New("repository identity must be 1 to 128 letters, digits, '.', '_' or '-'")
+	}
+	return nil
+}
+
 // specification. Labels must be canonical, sorted and unique, and a full
 // selection must name the whole scope.
 func (m Manifest) Validate() error {
 	if m.APIVersion != manifestAPIVersion || m.Kind != manifestKind {
 		return errors.New("manifest has an unsupported apiVersion or kind")
 	}
-	if len(m.RepositoryID) == 0 || len(m.RepositoryID) > maxRepositoryIDLen || !repositoryIDPattern.MatchString(m.RepositoryID) {
+	if ValidateRepositoryID(m.RepositoryID) != nil {
 		return errors.New("manifest repository identity is invalid")
 	}
 	if m.Comparison != "pull_request" {

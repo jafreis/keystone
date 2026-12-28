@@ -346,8 +346,11 @@ func (r Resolver) decideAffected(ctx context.Context, d decision) (fallbackOutco
 }
 
 func validateSelectRequest(req SelectRequest) error {
-	if req.RepositoryID == "" || req.RepositoryDir == "" {
-		return errors.New("repository identity and directory are required")
+	if err := ValidateRepositoryID(req.RepositoryID); err != nil {
+		return err
+	}
+	if req.RepositoryDir == "" {
+		return errors.New("repository directory is required")
 	}
 	if !validFullObjectID(req.HeadSHA) || !validFullObjectID(req.DestinationSHA) {
 		return errors.New("head and destination must be full lowercase object IDs")

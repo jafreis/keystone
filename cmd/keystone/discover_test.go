@@ -266,6 +266,41 @@ func TestDiscoverReportsFullScopeDiagnosticOnStderrOnly(t *testing.T) {
 	}
 }
 
+func TestDiscoverRejectsInvalidRepositoryIDBeforeRunningTools(t *testing.T) {
+	fx := newDiscoveryFixture(t)
+	fx.useFakeToolchain(t)
+	manifest := filepath.Join(t.TempDir(), "selection.json")
+	var stdout, stderr strings.Builder
+	if code := run(fx.discoverArgs(manifest, "--repository-id", "bad/id"), &stdout, &stderr); code != 2 {
+		t.Fatalf("run() code = %d, want 2; stderr = %q", code, stderr.String())
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "--repository-id") || fx.eventLog(t) != nil {
+		t.Fatalf("stdout=%q stderr=%q; an invalid repository identity must stop before the tools run", stdout.String(), stderr.String())
+	}
+}
+
+func TestDiscoverValidateOnlyRejectsExplicitRepositoryID(t *testing.T) {
+	fx := newDiscoveryFixture(t)
+	var stdout, stderr strings.Builder
+	args := []string{"discover", "--repo", fx.repo, "--validate-only", "--repository-id", "local"}
+	if code := run(args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--validate-only cannot be combined") {
+		t.Fatalf("run() code = %d, stderr = %q; an explicit repository identity is an execution flag", code, stderr.String())
+	}
+}
+
+func TestDiscoverRejectsMissingManifestDirectoryBeforeRunningTools(t *testing.T) {
+	fx := newDiscoveryFixture(t)
+	fx.useFakeToolchain(t)
+	manifest := filepath.Join(t.TempDir(), "missing", "selection.json")
+	var stdout, stderr strings.Builder
+	if code := run(fx.discoverArgs(manifest), &stdout, &stderr); code != 1 {
+		t.Fatalf("run() code = %d, want 1; stderr = %q", code, stderr.String())
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "manifest directory") || fx.eventLog(t) != nil {
+		t.Fatalf("stdout=%q stderr=%q; an unusable manifest directory must stop before the tools run", stdout.String(), stderr.String())
+	}
+}
+
 func TestDiscoverIgnoresUncommittedConfigurationEdits(t *testing.T) {
 	fx := newDiscoveryFixture(t)
 	fx.useFakeToolchain(t)

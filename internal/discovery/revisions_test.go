@@ -830,6 +830,52 @@ func TestResolveProtectedHistoryStopsOnCallerCancellationDuringFetch(t *testing.
 	}
 }
 
+func TestGitTestHelpersIgnoreInheritedRepositoryEnvironment(t *testing.T) {
+	repo := newRevisionRepo(t)
+	_ = commitRevision(t, repo, "repo")
+	other := newRevisionRepo(t)
+	_ = commitRevision(t, other, "other")
+	repoGitDir := filepath.Join(repo, ".git")
+	otherGitDir := filepath.Join(other, ".git")
+	otherRefs := gitDirOutputForTest(t, otherGitDir, "for-each-ref")
+	otherConfig := gitDirOutputForTest(t, otherGitDir, "config", "--local", "--list")
+	otherIndex, err := os.ReadFile(filepath.Join(otherGitDir, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GIT_DIR", otherGitDir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(otherGitDir, "index"))
+
+	head := commitRevision(t, repo, "inherited environment")
+	if got := strings.TrimSpace(gitDirOutputForTest(t, repoGitDir, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("repository HEAD = %q, want helper commit %q", got, head)
+	}
+	if got := gitDirOutputForTest(t, otherGitDir, "for-each-ref"); got != otherRefs {
+		t.Fatalf("other repository refs changed:\nbefore:\n%s\nafter:\n%s", otherRefs, got)
+	}
+	if got := gitDirOutputForTest(t, otherGitDir, "config", "--local", "--list"); got != otherConfig {
+		t.Fatalf("other repository config changed:\nbefore:\n%s\nafter:\n%s", otherConfig, got)
+	}
+	gotIndex, err := os.ReadFile(filepath.Join(otherGitDir, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotIndex, otherIndex) {
+		t.Fatal("other repository index changed")
+	}
+}
+
+func gitDirOutputForTest(t *testing.T, gitDir string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", append([]string{"--git-dir=" + gitDir}, args...)...)
+	output, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
+}
+
 func newRevisionRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -1043,15 +1089,29 @@ func intStrings(values []int) []string {
 
 func runGitTest(repo string, args ...string) error {
 	command := exec.Command("git", append([]string{"-C", repo}, args...)...)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitTestEnvironment()
 	return command.Run()
 }
 
 func runGitOutputTest(repo string, args ...string) (string, error) {
 	command := exec.Command("git", append([]string{"-C", repo}, args...)...)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitTestEnvironment()
 	var output bytes.Buffer
 	command.Stdout = &output
 	err := command.Run()
 	return output.String(), err
+}
+
+// gitTestEnvironment drops inherited GIT_* variables, such as GIT_DIR and
+// GIT_INDEX_FILE from a Git hook, so fixture commands cannot act on the
+// repository that launched the test.
+func gitTestEnvironment() []string {
+	inherited := os.Environ()
+	environment := make([]string, 0, len(inherited)+2)
+	for _, entry := range inherited {
+		if !strings.HasPrefix(entry, "GIT_") {
+			environment = append(environment, entry)
+		}
+	}
+	return append(environment, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 }

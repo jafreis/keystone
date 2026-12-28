@@ -1,0 +1,9 @@
+apiVersion: keystone/v1alpha1
+workspaceRoot: .
+bazel:
+  version: 9.3.3
+  platform: host
+  analysisFlags:
+    - --define=fixture_flavor=changed
+discovery:
+  scope: //cases:all

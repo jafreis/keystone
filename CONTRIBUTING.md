@@ -21,9 +21,12 @@ Run this once in your clone, from the repository root:
 pre-commit install --allow-missing-config --hook-type pre-commit --hook-type commit-msg
 ```
 
-- `--hook-type` installs both stages. With `--allow-missing-config` alone,
-  pre-commit installs only the `pre-commit` stage, so commit messages are not
-  checked locally.
+- `--hook-type` installs both stages, even on a branch without
+  `.pre-commit-config.yaml`. With `--allow-missing-config` alone, pre-commit
+  installs both stages when the config is present, because it reads
+  `default_install_hook_types` from it. On a branch without the config it
+  installs only the `pre-commit` stage, so commit messages are not checked
+  locally.
 - `--allow-missing-config` keeps commits working on branches that do not have
   `.pre-commit-config.yaml` yet. Git worktrees share one hooks directory, so
   without the flag a commit on such a branch fails.

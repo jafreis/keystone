@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -41,51 +40,17 @@ func (r ExecGitRunner) Run(ctx context.Context, gitDir string, args []string) Co
 	commandArgs := make([]string, 0, len(args)+2)
 	commandArgs = append(commandArgs, "--no-pager", "--git-dir="+gitDir)
 	commandArgs = append(commandArgs, args...)
-	command := exec.CommandContext(ctx, gitBinary, commandArgs...)
-	configureProcessTree(command)
-	command.Env = restrictedGitEnvironment(r.TempDir)
 	maxOutput := r.MaxOutputBytes
 	if maxOutput <= 0 {
 		maxOutput = defaultMaxOutputBytes
 	}
-	var stdout, stderr limitedBuffer
-	stdout.limit = maxOutput
-	stderr.limit = maxOutput
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Start(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return CommandResult{
-			Stdout:          stdout.Bytes(),
-			Stderr:          stderr.Bytes(),
-			ExitCode:        exitCode(err),
-			Err:             err,
-			OutputTruncated: stdout.truncated || stderr.truncated,
-		}
-	}
-	commandDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			terminateProcessTree(command)
-		case <-commandDone:
-		}
-	}()
-	err := command.Wait()
-	close(commandDone)
-	result := CommandResult{
-		Stdout:          stdout.Bytes(),
-		Stderr:          stderr.Bytes(),
-		ExitCode:        exitCode(err),
-		Err:             err,
-		OutputTruncated: stdout.truncated || stderr.truncated,
-	}
-	if ctx.Err() != nil {
-		result.Err = ctx.Err()
-	}
-	return result
+	return runProcess(ctx, processSpec{
+		Binary:    gitBinary,
+		Args:      commandArgs,
+		Env:       restrictedGitEnvironment(r.TempDir),
+		MaxStdout: maxOutput,
+		MaxStderr: maxOutput,
+	})
 }
 
 func restrictedGitEnvironment(tempDir string) []string {
@@ -110,41 +75,6 @@ func restrictedGitEnvironment(tempDir string) []string {
 		"LC_ALL=C",
 		"LANG=C",
 	}
-}
-
-func exitCode(err error) int {
-	if err == nil {
-		return 0
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
-	}
-	return -1
-}
-
-type limitedBuffer struct {
-	bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := b.limit - b.Len()
-	if remaining <= 0 {
-		b.truncated = true
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		_, _ = b.Buffer.Write(p[:remaining])
-		b.truncated = true
-		return len(p), nil
-	}
-	return b.Buffer.Write(p)
-}
-
-func (b *limitedBuffer) Bytes() []byte {
-	return append([]byte(nil), b.Buffer.Bytes()...)
 }
 
 type objectFormat struct {

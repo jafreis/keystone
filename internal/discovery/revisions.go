@@ -153,11 +153,19 @@ type ResolutionResult struct {
 }
 
 type CommandResult struct {
-	Stdout          []byte
-	Stderr          []byte
-	ExitCode        int
-	Err             error
+	Stdout   []byte
+	Stderr   []byte
+	ExitCode int
+	Err      error
+	// OutputTruncated is true when either stream exceeded its limit. Callers
+	// that parse stdout must check StdoutTruncated instead, so noisy diagnostics
+	// cannot invalidate complete output.
 	OutputTruncated bool
+	StdoutTruncated bool
+	StderrTruncated bool
+	// PipeWaitExpired reports that the process exited while a descendant still
+	// held an output pipe. Its output may be incomplete.
+	PipeWaitExpired bool
 }
 
 type GitRunner interface {

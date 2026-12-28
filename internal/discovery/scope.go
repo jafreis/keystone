@@ -95,18 +95,19 @@ func runScopeQuery(ctx context.Context, env bazelEnvironment, query, expression 
 	args = append(args, env.queryOptions()...)
 	args = append(args, "--output=starlark", "--starlark:expr="+expression, query)
 	result := runProcess(ctx, processSpec{
-		Binary:    env.Binary,
-		Args:      args,
-		Dir:       env.Workspace,
-		Env:       env.Env,
-		MaxStdout: scopeOutputLimit,
-		MaxStderr: shutdownOutput,
+		Binary:     env.Binary,
+		Args:       args,
+		Dir:        env.Workspace,
+		Env:        env.Env,
+		MaxStdout:  scopeOutputLimit,
+		MaxStderr:  shutdownOutput,
+		StderrTail: toolDiagnosticTail,
 	})
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
 	if result.Err != nil || result.ExitCode != 0 {
-		return result, commandFailure(result, "scope query")
+		return result, toolFailure(result, "scope query")
 	}
 	return result, nil
 }

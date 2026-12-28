@@ -170,6 +170,9 @@ type CommandResult struct {
 	Stderr   []byte
 	ExitCode int
 	Err      error
+	// StderrTail holds the last bytes of stderr when the spec asked for them. It
+	// is separate from Stderr, which keeps the head.
+	StderrTail []byte
 	// OutputTruncated is true when either stream exceeded its limit. Callers
 	// that parse stdout must check StdoutTruncated instead, so noisy diagnostics
 	// cannot invalidate complete output.

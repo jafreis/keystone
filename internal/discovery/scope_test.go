@@ -113,6 +113,15 @@ func TestCompatibleScopePassesTheExactQueryShape(t *testing.T) {
 	}
 }
 
+func TestScopeQueryFailureReportsTheLastErrorLine(t *testing.T) {
+	body := "case \"$*\" in\n  *cquery*) i=0; while [ $i -lt 300 ]; do echo 'progress noise line' >&2; i=$((i+1)); done; echo 'ERROR: scope problem' >&2; exit 1 ;;\nesac\nexit 2\n"
+	env := scopeTestEnvironment(t, writeFakeTool(t, "bazel", body))
+	_, _, err := compatibleScope(t.Context(), env, "//cases:all", time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "ERROR: scope problem") {
+		t.Fatalf("compatibleScope() error = %v, want the last ERROR line", err)
+	}
+}
+
 func TestShutdownBazelIsBoundedByItsTimeout(t *testing.T) {
 	binary := writeFakeTool(t, "bazel", "case \"$*\" in\n  *shutdown*) sleep 10 ;;\nesac\nexit 2\n")
 	env := scopeTestEnvironment(t, binary)

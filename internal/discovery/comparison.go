@@ -72,12 +72,13 @@ func (r Resolver) runComparison(ctx context.Context, co checkout, spec compariso
 	runContext, cancel := context.WithTimeout(ctx, spec.Timeout)
 	defer cancel()
 	result := runProcess(runContext, processSpec{
-		Binary:    spec.TargetDeterminator,
-		Args:      targetDeterminatorArguments(spec),
-		Dir:       co.layout.Checkout,
-		Env:       spec.Environment.Env,
-		MaxStdout: limit,
-		MaxStderr: comparisonDiagnosticLimit,
+		Binary:     spec.TargetDeterminator,
+		Args:       targetDeterminatorArguments(spec),
+		Dir:        co.layout.Checkout,
+		Env:        spec.Environment.Env,
+		MaxStdout:  limit,
+		MaxStderr:  comparisonDiagnosticLimit,
+		StderrTail: toolDiagnosticTail,
 	})
 	if err := ctx.Err(); err != nil {
 		return comparisonResult{}, err
@@ -86,7 +87,7 @@ func (r Resolver) runComparison(ctx context.Context, co checkout, spec compariso
 		return comparisonResult{Reason: ReasonComparisonTimeout, Diagnostic: "target determinator exceeded its deadline"}, nil
 	}
 	if result.Err != nil || result.ExitCode != 0 || result.PipeWaitExpired {
-		return comparisonResult{Reason: ReasonComparisonFailed, Diagnostic: commandFailure(result, "target determinator").Error()}, nil
+		return comparisonResult{Reason: ReasonComparisonFailed, Diagnostic: toolFailure(result, "target determinator").Error()}, nil
 	}
 	// The head check shares the comparison deadline, so a stalled Git command here
 	// is a timeout, the same as a stalled Target Determinator run.

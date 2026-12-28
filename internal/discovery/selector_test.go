@@ -638,6 +638,22 @@ func TestSelectStalledHeadCheckUsesTheComparisonDeadline(t *testing.T) {
 	}
 }
 
+func TestSelectTargetDeterminatorDiagnosticIsTheLastErrorLine(t *testing.T) {
+	fx := newSelectorFixture(t)
+	fx.tdBody = "i=0\nwhile [ $i -lt 300 ]; do echo 'progress noise line' >&2; i=$((i+1)); done\necho 'ERROR: the real problem' >&2\nexit 1\n"
+	var diagnostics []string
+	request := fx.request()
+	request.FullScopeDiagnostic = func(_ SelectionReason, diagnostic string) {
+		diagnostics = append(diagnostics, diagnostic)
+	}
+	if _, err := Select(t.Context(), request); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "ERROR: the real problem") {
+		t.Fatalf("diagnostics = %#v, want the last ERROR line from Target Determinator", diagnostics)
+	}
+}
+
 func TestSelectLimitsDefaultToTheProposedBounds(t *testing.T) {
 	limits := DefaultSelectLimits()
 	want := fmt.Sprintf("%v %v %v %v", 5*time.Minute, 10*time.Minute, 30*time.Minute, 30*time.Second)

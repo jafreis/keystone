@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +17,9 @@ const (
 	// the process has exited. A helper that inherited a pipe would otherwise
 	// keep the reader open indefinitely.
 	defaultPipeWait = 5 * time.Second
+	// toolDiagnosticTail bounds the stderr tail kept for Bazel and Target
+	// Determinator diagnostics.
+	toolDiagnosticTail = 4 * 1024
 )
 
 var errPipeWaitExpired = errors.New("process output pipes stayed open after exit")
@@ -26,7 +33,10 @@ type processSpec struct {
 	Env       []string
 	MaxStdout int
 	MaxStderr int
-	PipeWait  time.Duration
+	// StderrTail, when positive, also keeps that many bytes from the end of
+	// stderr in CommandResult.StderrTail.
+	StderrTail int
+	PipeWait   time.Duration
 }
 
 // runProcess executes Binary with Args and returns bounded, separately
@@ -60,6 +70,11 @@ func runProcess(ctx context.Context, spec processSpec) CommandResult {
 	stderr.limit = maxStderr
 	command.Stdout = &stdout
 	command.Stderr = &stderr
+	var tail *tailBuffer
+	if spec.StderrTail > 0 {
+		tail = &tailBuffer{limit: spec.StderrTail}
+		command.Stderr = io.MultiWriter(&stderr, tail)
+	}
 
 	build := func(err error, exit int, pipeExpired bool) CommandResult {
 		if pipeExpired {
@@ -71,6 +86,7 @@ func runProcess(ctx context.Context, spec processSpec) CommandResult {
 		return CommandResult{
 			Stdout:          stdout.Bytes(),
 			Stderr:          stderr.Bytes(),
+			StderrTail:      tail.Bytes(),
 			ExitCode:        exit,
 			Err:             err,
 			OutputTruncated: stdout.truncated || stderr.truncated,
@@ -145,6 +161,50 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return b.buf.Write(p)
+}
+
+// tailBuffer keeps the last limit bytes written to it. Writes always succeed, so
+// a noisy child never sees a broken pipe.
+type tailBuffer struct {
+	data  []byte
+	limit int
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.data = append(b.data, p...)
+	if extra := len(b.data) - b.limit; extra > 0 {
+		b.data = append([]byte(nil), b.data[extra:]...)
+	}
+	return len(p), nil
+}
+
+// Bytes returns a copy of the retained tail. A nil buffer has no tail.
+func (b *tailBuffer) Bytes() []byte {
+	if b == nil {
+		return nil
+	}
+	return append([]byte(nil), b.data...)
+}
+
+// toolFailure describes a failed Bazel or Target Determinator command. Their
+// stderr opens with progress and information lines, so the diagnostic is the
+// last ERROR line in the retained tail. Without one, it is the usual failure.
+func toolFailure(result CommandResult, operation string) error {
+	if line := lastErrorLine(result.StderrTail); line != "" {
+		return fmt.Errorf("%s failed (exit %s): %s", operation, strconv.Itoa(result.ExitCode), line)
+	}
+	return commandFailure(result, operation)
+}
+
+// lastErrorLine returns the sanitized last line that starts with "ERROR:".
+func lastErrorLine(tail []byte) string {
+	found := ""
+	for _, line := range strings.Split(string(tail), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "ERROR:") {
+			found = line
+		}
+	}
+	return sanitizeDiagnostic(found)
 }
 
 func (b *limitedBuffer) Bytes() []byte {

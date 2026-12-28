@@ -92,3 +92,24 @@ func TestExecGitRunnerEnforcesStdoutLimit(t *testing.T) {
 		t.Fatalf("stdout truncated=%t len=%d err=%v; want 64 bytes and truncation", result.StdoutTruncated, len(result.Stdout), result.Err)
 	}
 }
+
+func TestRunProcessKeepsStderrTail(t *testing.T) {
+	result := runProcess(t.Context(), processSpec{
+		Binary:     "/bin/sh",
+		Args:       []string{"-c", "i=0; while [ $i -lt 2000 ]; do echo 'progress line' >&2; i=$((i+1)); done; echo 'ERROR: final cause' >&2"},
+		MaxStderr:  4096,
+		StderrTail: 64,
+	})
+	if result.Err != nil {
+		t.Fatalf("runProcess() error = %v", result.Err)
+	}
+	if !strings.HasSuffix(string(result.StderrTail), "ERROR: final cause\n") {
+		t.Fatalf("StderrTail = %q, want the end of stderr", result.StderrTail)
+	}
+	if len(result.StderrTail) > 64 {
+		t.Fatalf("StderrTail has %d bytes, want at most 64", len(result.StderrTail))
+	}
+	if !result.StderrTruncated {
+		t.Fatal("the head limit must still apply when a tail is kept")
+	}
+}

@@ -121,8 +121,9 @@ This change includes root routing, review criteria, eight workflows, one
 phase-linked scenario reference, two canonical roles, four host adapters and
 this usage guide. It intentionally excludes provenance and rule-assessment
 records, pull-request review automation, PR templates and merge statuses,
-commit hooks, CI workflows, model evaluations, application scaffolding,
-provider credentials and hosted publication.
+model evaluations, application scaffolding, provider credentials and hosted
+publication. Local commit hooks and the commit-validation workflow are separate
+repository checks, documented in [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
 
 Keep each rule in one authoritative home: shared constraints in
 [`AGENTS.md`](../../AGENTS.md), workflow behavior in a skill, affected product

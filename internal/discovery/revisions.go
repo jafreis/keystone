@@ -121,6 +121,14 @@ const (
 	ReasonGraphError                   SelectionReason = "graph_error"
 	ReasonCanceled                     SelectionReason = "canceled"
 	ReasonUnsupported                  SelectionReason = "unsupported"
+
+	// Full-selection reasons from the Target Determinator execution path.
+	ReasonBaseUnavailable         SelectionReason = "base_unavailable"
+	ReasonConfigurationChanged    SelectionReason = "configuration_changed"
+	ReasonSubmodulesUnsupported   SelectionReason = "submodules_unsupported"
+	ReasonComparisonFailed        SelectionReason = "comparison_failed"
+	ReasonComparisonTimeout       SelectionReason = "comparison_timeout"
+	ReasonComparisonOutputInvalid SelectionReason = "comparison_output_invalid"
 )
 
 type FetchTermination string

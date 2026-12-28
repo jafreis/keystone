@@ -2,12 +2,26 @@
 
 set -eu
 
-if [ "$#" -ne 1 ]; then
-    echo "usage: $0 DESTINATION" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "usage: $0 DESTINATION [changed|default]" >&2
     exit 2
 fi
 
 destination=$1
+flavor=
+if [ "$#" -eq 2 ]; then
+    case "$2" in
+    changed | default)
+        flavor=$2
+        ;;
+    *)
+        echo "unknown configuration flavor: $2" >&2
+        echo "usage: $0 DESTINATION [changed|default]" >&2
+        exit 2
+        ;;
+    esac
+fi
+
 if [ -e "$destination" ] || [ -L "$destination" ]; then
     echo "refusing to overwrite existing destination: $destination" >&2
     exit 1
@@ -44,6 +58,9 @@ git_fixture() {
 }
 
 cp -R "$script_dir/base/." "$destination/"
+if [ -n "$flavor" ]; then
+    cp "$script_dir/keystone/$flavor.yaml" "$destination/keystone.yaml"
+fi
 
 git_fixture init --quiet --template="$init_template" --object-format=sha1
 rmdir "$init_template"

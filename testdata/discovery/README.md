@@ -40,6 +40,22 @@ cases/selected.txt
 The generated files under Bazel's output tree are ignored and are never part of
 either commit.
 
+### Configuration flavors
+
+Pass `changed` or `default` as a second argument to commit a `keystone.yaml`
+for that flavor at the base. The file is copied from `keystone/changed.yaml` or
+`keystone/default.yaml`, so `keystone discover --validate-only` can read the
+fixture:
+
+```sh
+testdata/discovery/init.sh "$destination" changed
+```
+
+The file is identical at both revisions, so the head still changes exactly the
+four paths above. Without the argument, the commits contain no configuration
+file and their SHAs are unchanged. An unknown flavor exits with status 2 before
+any directory is created.
+
 ## Graph and expected labels
 
 The discovery scope is `//cases:all`, Bazel's package-wide target pattern. The
@@ -68,6 +84,11 @@ explicit and outside the `cases` target scope.
 * `--define=fixture_flavor=default` selects the same set without
   `//cases:configured`, because the changed `selected.txt` branch is inactive.
 
+`scope_labels` lists the seven labels in the compatible scope, including
+`//cases:unrelated`. The certifier reads this list instead of deriving it, and
+it rejects a list that is unsorted, duplicated, missing an expected label or
+missing `//cases:unrelated`.
+
 The `--ignore_all_rc_files` startup flag and the host platform recorded in the
 JSON are controls for the later comparison. The same startup flags,
 configuration flags and platform must be applied at both revisions.
@@ -95,7 +116,43 @@ testdata/discovery/regression.sh
 
 It injects an outside `GIT_DIR`, template directory and config override,
 then verifies that the generated destination owns its history and the outside
-repository remains unchanged.
+repository remains unchanged. It also checks both flavor arguments and rejects
+an unknown flavor before any directory is created.
+
+## Selection comparison
+
+`cmd/keystone/fixture_test.go` runs `keystone discover` on a generated fixture
+and compares the written manifest with `expected.json`. Both lanes run the same
+cases: the two flavors, three malformed Target Determinator outputs, missing
+history, and two unreadable heads.
+
+The fake lane runs on every host:
+
+```sh
+go test -count=1 -v -run '^TestFixtureSelectionFakeTools$' ./cmd/keystone/
+```
+
+It checks the fixture, configuration, revision, fallback and manifest wiring.
+It is **not** evidence that Bazel selects the right labels.
+
+The pinned lane runs the real pinned tools. It is skipped unless both variables
+are set, and it fails when only one is set. The pins are for Linux amd64 only:
+
+```sh
+KEYSTONE_TEST_BAZEL=/absolute/path/to/bazel-9.3.3-linux-x86_64 \
+KEYSTONE_TEST_TARGET_DETERMINATOR=/absolute/path/to/target-determinator.linux.amd64 \
+go test -count=1 -v -run '^TestFixtureSelectionPinnedTools$' ./cmd/keystone/
+```
+
+The malformed-output cases keep the real Bazel, so it resolves the full scope,
+and replace only Target Determinator with a fake that injects the fault. The
+pinned lane cannot observe whether the real Target Determinator starts in the
+missing-history case, because the binary cannot log. The fake lane checks that
+it does not run.
+
+The `Discovery fixture` workflow (`.github/workflows/discovery-fixture.yml`)
+downloads both binaries from `toolchain.json`, checks their SHA-256 digests, and
+runs this lane alongside `certify.py`. It is not a required check.
 
 ## Toolchain certification
 
@@ -213,6 +270,9 @@ Linux amd64 rerun is still required before using this pair as discovery
 evidence; the Phase 1 checkbox remains open until both configuration rows have
 actual query, build and comparison results recorded here.
 
-Keep missing-history, malformed-output, deletion, fallback and head-vs-head
-checks separate from this canonical two-commit fixture. The JSON is fixture
-expectation data, not the production selection-manifest contract.
+The missing-history and malformed-output cases in `fixture_test.go` do not
+change this canonical two-commit fixture. The test injects their faults: a
+shallow clone for missing history, and a fake Target Determinator for malformed
+output. Deletion and head-vs-head checks still need separate fixtures or tests.
+The JSON is fixture expectation data, not the production selection-manifest
+contract.

@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Discovery fixture
+
+# The job runs the pinned Bazel and Target Determinator on the Phase 1 fixture.
+# It is deliberately not a required check: it runs only when a path that can
+# change discovery results changes, so an unrelated pull request never waits on it.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/discovery-fixture.yml"
+      - "cmd/keystone/**"
+      - "internal/config/**"
+      - "internal/discovery/**"
+      - "testdata/discovery/**"
+      - "go.mod"
+      - "go.sum"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/discovery-fixture.yml"
+      - "cmd/keystone/**"
+      - "internal/config/**"
+      - "internal/discovery/**"
+      - "testdata/discovery/**"
+      - "go.mod"
+      - "go.sum"
+
+permissions:
+  contents: read
+
+# Pushes get their own group, so a later push cannot cancel the check of an
+# earlier push. Only superseded pull request runs are cancelled.
+concurrency:
+  group: discovery-fixture-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pinned-go-lane:
+    name: Pinned Go fixture lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from the module
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download and verify the pinned tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools_root="$RUNNER_TEMP/discovery-tools"
+          mkdir "$tools_root"
+          fetch() {
+            local asset=$1 url=$2 sha256=$3 directory=$4
+            mkdir "$directory"
+            curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+              --output "$directory/$asset" "$url"
+            printf '%s  %s\n' "$sha256" "$directory/$asset" | sha256sum --check --strict
+            chmod 0755 "$directory/$asset"
+          }
+          IFS=$'\t' read -r bazel_url bazel_sha bazel_asset < <(
+            jq -r '[.bazel.url, .bazel.sha256, .bazel.asset] | @tsv' testdata/discovery/toolchain.json)
+          IFS=$'\t' read -r td_url td_sha td_asset < <(
+            jq -r '[.target_determinator.url, .target_determinator.sha256, .target_determinator.asset] | @tsv' testdata/discovery/toolchain.json)
+          fetch "$bazel_asset" "$bazel_url" "$bazel_sha" "$tools_root/bazel"
+          fetch "$td_asset" "$td_url" "$td_sha" "$tools_root/target-determinator"
+          {
+            echo "KEYSTONE_TEST_BAZEL=$tools_root/bazel/$bazel_asset"
+            echo "KEYSTONE_TEST_TARGET_DETERMINATOR=$tools_root/target-determinator/$td_asset"
+          } >> "$GITHUB_ENV"
+
+      - name: Prepare the Go module cache
+        env:
+          GOTOOLCHAIN: local
+        run: go mod download
+
+      - name: Run the pinned fixture lane
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/pinned-fixture-go.log"
+          go test -mod=readonly -count=1 -v -timeout 45m \
+            -run '^TestFixtureSelectionPinnedTools$' ./cmd/keystone/ 2>&1 | tee "$log"
+          # A skipped or missing test would pass go test silently, so require the
+          # parent test to pass and the lane never to skip.
+          grep -Eq '^--- PASS: TestFixtureSelectionPinnedTools \(' "$log"
+          if grep -Eq -- '--- SKIP:' "$log"; then
+            echo "the pinned fixture lane was skipped" >&2
+            exit 1
+          fi
+
+  certify-pinned-tools:
+    name: Certify pinned tools with certify.py
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Download and verify the pinned tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools_root="$RUNNER_TEMP/discovery-tools"
+          mkdir "$tools_root"
+          fetch() {
+            local asset=$1 url=$2 sha256=$3 directory=$4
+            mkdir "$directory"
+            curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+              --output "$directory/$asset" "$url"
+            printf '%s  %s\n' "$sha256" "$directory/$asset" | sha256sum --check --strict
+            chmod 0755 "$directory/$asset"
+          }
+          IFS=$'\t' read -r bazel_url bazel_sha bazel_asset < <(
+            jq -r '[.bazel.url, .bazel.sha256, .bazel.asset] | @tsv' testdata/discovery/toolchain.json)
+          IFS=$'\t' read -r td_url td_sha td_asset < <(
+            jq -r '[.target_determinator.url, .target_determinator.sha256, .target_determinator.asset] | @tsv' testdata/discovery/toolchain.json)
+          fetch "$bazel_asset" "$bazel_url" "$bazel_sha" "$tools_root/bazel"
+          fetch "$td_asset" "$td_url" "$td_sha" "$tools_root/target-determinator"
+          {
+            echo "KEYSTONE_TEST_BAZEL=$tools_root/bazel/$bazel_asset"
+            echo "KEYSTONE_TEST_TARGET_DETERMINATOR=$tools_root/target-determinator/$td_asset"
+          } >> "$GITHUB_ENV"
+
+      - name: Test the certifier
+        shell: bash
+        run: python3 -B -m unittest discover -s testdata/discovery -p certify_test.py
+
+      - name: Certify the pinned tools
+        shell: bash
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/certify-evidence
+        run: |
+          set -euo pipefail
+          python3 -B testdata/discovery/certify.py \
+            --bazel "$KEYSTONE_TEST_BAZEL" \
+            --target-determinator "$KEYSTONE_TEST_TARGET_DETERMINATOR" \
+            --evidence-dir "$EVIDENCE_DIR" \
+            --timeout 900
+
+      - name: Upload the certification logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discovery-certify-evidence
+          path: ${{ runner.temp }}/certify-evidence
+          if-no-files-found: warn
+          retention-days: 30

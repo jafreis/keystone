@@ -75,5 +75,14 @@
         "//cases:transitive_bridge"
       ]
     }
+  ],
+  "scope_labels": [
+    "//cases:configured",
+    "//cases:direct",
+    "//cases:generate",
+    "//cases:generated_consumer",
+    "//cases:transitive",
+    "//cases:transitive_bridge",
+    "//cases:unrelated"
   ]
 }

@@ -42,6 +42,8 @@ type selectorFixture struct {
 	tdPath       string
 	cqueryBody   string
 	tdBody       string
+	// shutdownBody runs in the fake Bazel shutdown, after its event is logged.
+	shutdownBody string
 }
 
 func commitFiles(t *testing.T, repo, message string, files map[string]string) string {
@@ -107,7 +109,7 @@ func (fx *selectorFixture) writeTools() {
 	fx.t.Helper()
 	bazel := `case "$*" in
   *--version*) echo "bazel 9.3.3"; exit 0 ;;
-  *shutdown*) echo "shutdown" >> ` + fx.logFile + `; exit 0 ;;
+  *" shutdown") echo "shutdown" >> ` + fx.logFile + `; ` + fx.shutdownBody + ` exit 0 ;;
   *"repr(target)"*) echo "alias-query" >> ` + fx.logFile + `; cat ` + fx.aliasFile + `; exit 0 ;;
   *cquery*) echo "cquery" >> ` + fx.logFile + `; ` + fx.cqueryBody + `
     exit $? ;;
@@ -486,6 +488,21 @@ func TestSelectCancellationStopsWithoutManifest(t *testing.T) {
 		}
 		if !fx.shutdownRan() {
 			t.Fatal("Bazel was started but never shut down after cancellation")
+		}
+	})
+	t.Run("during shutdown after a complete run", func(t *testing.T) {
+		fx := newSelectorFixture(t)
+		started := filepath.Join(fx.dir, "shutdown-started")
+		fx.shutdownBody = "touch " + started + "\nsleep 0.5\n"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go waitForFileThenCancel(started, cancel)
+		manifest, err := Select(ctx, fx.request())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Select() error = %v, want cancellation; a run canceled during shutdown must not succeed", err)
+		}
+		if !reflect.DeepEqual(manifest, Manifest{}) {
+			t.Fatalf("Select() returned a manifest after cancellation: %#v", manifest)
 		}
 	})
 }

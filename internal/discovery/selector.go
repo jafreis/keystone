@@ -60,10 +60,18 @@ type SelectRequest struct {
 // return a manifest with a reason. Unreadable heads, unavailable tools, invalid
 // configuration and unresolvable scopes return an error and no manifest.
 // Caller cancellation returns an error that wraps the context error.
-func Select(ctx context.Context, req SelectRequest) (Manifest, error) {
+func Select(ctx context.Context, req SelectRequest) (result Manifest, err error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("selection context is nil")
 	}
+	// Registered first, so it runs after every cleanup below. Bazel shutdown can
+	// outlast the selection, and a cancel that arrives during it must still leave
+	// no manifest.
+	defer func() {
+		if err == nil && ctx.Err() != nil {
+			result, err = Manifest{}, canceledError(ctx.Err())
+		}
+	}()
 	if err := validateSelectRequest(req); err != nil {
 		return Manifest{}, err
 	}

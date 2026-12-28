@@ -12,7 +12,7 @@ Depends on a two-revision Bazel fixture, Git history and pinned binaries. Produc
 - [ ] Resolve the latest active Bazel LTS and pin it with Target Determinator for the Bzlmod fixture. Record versions, checksums, invocation and passing workspace modes.
 - [x] Add the discovery command in `cmd/keystone/` and validate the workspace root, platform, analysis flags and target scope from `keystone.yaml`. Local validation, focused/full Go checks, vet, CLI smoke for both fixture flags and diff checks pass; Bazel/Target Determinator execution remains deferred.
 - [x] Resolve the head, PR merge base or last released ancestor in `internal/discovery/`. Bound history fetches and record why a baseline is unavailable.
-- [ ] Run Target Determinator in a detached head checkout. Validate, sort and deduplicate labels before writing a manifest with both revisions, tool versions and selection reason.
+- [ ] Run Target Determinator in a detached head checkout. Validate, sort and deduplicate labels before writing a manifest with both revisions, tool versions and selection reason. Progress: `keystone discover` runs the pinned tools in a scratch checkout, validates labels and writes the manifest, with fake-tool tests and the Linux amd64 digests compiled in. The item stays open because Bazel 9.3.3 and Target Determinator v0.1.11 have not run on a Linux amd64 host.
 - [ ] Compare fixture manifests with expected labels. Inject malformed output and missing history to verify full selection, then break head resolution to verify discovery fails.
 
 ### Phase 2 — Build to private freight

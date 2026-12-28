@@ -1,6 +1,11 @@
-// Package discovery resolves immutable Git revisions for the discovery
-// adapter. It deliberately stops at the revision boundary; target selection
-// and detached checkout setup consume its typed result in a later phase.
+// Package discovery selects the Bazel targets affected by a pull request.
+//
+// Resolver turns a pinned head and destination into a typed revision result. The
+// selector then verifies the pinned Bazel and Target Determinator binaries, runs
+// Target Determinator in a disposable checkout of the head, validates its labels
+// against the compatible head scope and writes a canonical manifest. Caller
+// repositories are only read. Tool stdout is never used after a failure, and a
+// failed comparison selects the full head scope.
 package discovery
 
 import (

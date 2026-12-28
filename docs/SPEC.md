@@ -72,10 +72,126 @@ resolution belong to the later Bazel adapter.
 
 `keystone discover --validate-only` performs only this local validation and
 returns the effective version, workspace path, Bazel settings and scope as
-one JSON object. A valid invocation without `--validate-only` reports that
-discovery execution is unavailable until the adapter lands. Neither mode
-invokes Git, Bazel or Target Determinator and neither emits a selection
-manifest.
+one JSON object. It invokes no Git, Bazel or Target Determinator and emits no
+manifest. Execution is described in
+[Phase 1 selection execution](#phase-1-selection-execution).
+
+### Phase 1 selection execution
+
+`keystone discover` without `--validate-only` takes `--repo`, `--head`,
+`--destination`, `--bazel`, `--target-determinator`, `--manifest` and optional
+`--repository-id` (default `local`). The manifest path must not exist. Only the
+pull-request comparison is available from the CLI. Protected-branch evidence is
+outside this phase.
+
+Execution follows this order:
+
+1. Resolve the head and destination with the revision resolver. A failed or
+   canceled resolution writes no manifest. Before any tool runs, stderr reports
+   the resolved head, base and reason.
+2. Verify the Bazel and Target Determinator binaries. Each binary's SHA-256 is
+   checked before it runs, and its version output must match the pinned
+   release. Pins are compiled in for Linux amd64 only, so other hosts fail
+   without executing a tool.
+3. Create a scratch repository that borrows the source objects through Git
+   alternates. It fetches a missing head or base from the approved history
+   source, detaches at head and verifies a clean worktree. The source Git
+   directory, refs, index, configuration and worktree are only read.
+4. Load `keystone.yaml` from the head checkout with the validator used by
+   `--validate-only`. Uncommitted edits in the caller's worktree are ignored.
+   The configured Bazel version must match the pinned version.
+5. Compute the compatible head scope. Two cqueries mirror Target Determinator:
+   one for non-alias targets and one for aliases. Incompatible targets are
+   dropped and an alias keeps its own label. A query error, a malformed line or
+   an empty scope fails without a manifest.
+6. Choose the baseline. A usable base is used only when `keystone.yaml` is
+   identical at base and head and neither revision has `.gitmodules`. The
+   scratch checkout is then reset to head, and Target Determinator runs with
+   the base SHA.
+7. Accept Target Determinator stdout only after a clean exit and a restored
+   head. The output must be newline-terminated labels, each inside the
+   compatible scope. One invalid line rejects the whole output. Labels are
+   sorted and deduplicated. An empty output is a valid empty selection.
+8. Stop Bazel on every path that started it, using `bazel shutdown` with the
+   same output user root. Then remove the scratch tree, including read-only
+   Bazel directories. Only then write the manifest.
+
+Stdout carries one JSON receipt: the manifest path, its SHA-256, the mode,
+the reason and the label count. Exit codes are 0 for a written manifest, 1
+for a failed or canceled discovery, and 2 for a usage error. Cancellation
+from a signal follows the same path.
+
+The argument vector is built without a shell:
+
+```text
+target-determinator -working-directory <checkout>/<workspaceRoot> \
+  -bazel <bazel> -targets <scope> -nocache_results \
+  -before-query-error-behavior fatal \
+  -bazel-startup-opts --ignore_all_rc_files \
+  -bazel-startup-opts --output_user_root=<scratch>/bazel \
+  [-bazel-opts --platforms=<label>] [-bazel-opts <analysis flag>]... \
+  <base SHA>
+```
+
+The argument shape was checked against the pinned Target Determinator v0.1.11
+source (commit `cd8c7d7d`). Real Bazel 9.3.3 and Target Determinator runs have
+not been performed on a Linux amd64 host, so the pinned pair remains
+unverified until that run passes.
+
+#### Manifest contract
+
+The manifest is canonical JSON, indented with two spaces and ending in a
+newline. It contains no timestamps, scratch paths or raw tool output, so equal
+inputs give identical bytes.
+
+```json
+{
+  "apiVersion": "keystone/v1alpha1",
+  "kind": "SelectionManifest",
+  "repositoryId": "local",
+  "comparison": "pull_request",
+  "headSha": "<40 or 64 lowercase hex>",
+  "baseSha": "<revision>" or null,
+  "baseline": {"outcome": "usable_base" or "full_scope", "reason": "<reason>", "candidateSha": null},
+  "configuration": {"sha256": "<keystone.yaml digest at head>", "workspaceRoot": ".", "platform": "host", "analysisFlags": [], "scope": "//cases:all"},
+  "tools": {"bazel": {"version": "9.3.3", "sha256": "<digest>"}, "targetDeterminator": {"version": "v0.1.11", "sha256": "<digest>"}},
+  "selection": {"mode": "affected" or "full", "reason": "<reason>", "scopeCount": 3, "labels": ["//cases:direct"]}
+}
+```
+
+Labels are canonical main-repository labels, `//pkg:name`, sorted by bytes and
+unique. A full selection lists the whole compatible scope. `scopeCount` is at
+least 1, because an empty scope fails discovery. The manifest is written by
+linking a fully synced temporary file, so an existing manifest is never
+replaced and a failed write leaves no file.
+
+#### Selection reasons
+
+| Condition | Mode | Reason |
+| --- | --- | --- |
+| Target Determinator succeeded | `affected` | the resolver's reason, such as `pr_merge_base` or `equal_revision` |
+| Resolver chose full scope | `full` | the resolver's reason, such as `pr_no_common_ancestor` |
+| Base cannot be made available in the scratch checkout | `full` | `base_unavailable` |
+| `keystone.yaml` is missing or different at base | `full` | `configuration_changed` |
+| `.gitmodules` exists at base or head | `full` | `submodules_unsupported` |
+| Nonzero exit, a moved head or a failed reset | `full` | `comparison_failed` |
+| Deadline exceeded | `full` | `comparison_timeout` |
+| Malformed, truncated or out-of-scope output | `full` | `comparison_output_invalid` |
+
+These fail discovery with no manifest: an unreadable head, a failed tool
+digest or version check, invalid head configuration, a Bazel version that
+differs from the pin, a failed or empty scope query, and a canceled run.
+
+Submodule repositories are not supported for selection. Target Determinator
+runs `git submodule update --init --recursive`, which would fetch
+repository-controlled URLs, so Keystone selects the full scope instead.
+
+Proposed limits, to be tuned later: checkout 5 minutes, scope query 10
+minutes, Target Determinator 30 minutes, Bazel shutdown 30 seconds, label
+output 16 MiB and diagnostics 64 KiB. Bazel and Target Determinator receive a
+scratch `HOME`, so private registry credentials and user Git configuration
+are unavailable and a private module fetch fails the scope query. LFS
+pointers and partial clones are unsupported.
 
 ### Configurable test gates
 

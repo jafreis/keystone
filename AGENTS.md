@@ -56,6 +56,8 @@ deployment or other external action.
 - For testable application behavior, plan observable acceptance before editing
   and prefer a failing check before implementation. Documentation-only Harness
   work uses structural checks rather than artificial product scaffolding.
+- Local commit checks, hook setup and the commit message format are in
+  [`CONTRIBUTING.md`](CONTRIBUTING.md). Follow them when committing.
 
 ## Review and verification boundaries
 

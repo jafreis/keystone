@@ -124,6 +124,9 @@ func (r Resolver) prepareCheckout(ctx context.Context, req checkoutRequest) (che
 	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
 		return checkout{}, err
 	}
+	if err := r.copyShallowMetadata(ctx, req.SourceGitDir, gitDir); err != nil {
+		return checkout{}, err
+	}
 	co := checkout{
 		layout:  req.Layout,
 		gitDir:  gitDir,

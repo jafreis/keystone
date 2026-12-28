@@ -55,7 +55,6 @@ type SelectRequest struct {
 	// full-scope selection that has one. The manifest carries only the reason.
 	FullScopeDiagnostic func(reason SelectionReason, diagnostic string)
 
-	ensureBase func(context.Context, checkout, string) error
 	// gitRunner, when set, replaces the Git process runner. Tests use it to stall a
 	// step and check that it has a deadline.
 	gitRunner GitRunner
@@ -101,9 +100,7 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 	// path that started Bazel, including caller cancellation.
 	defer func() {
 		if bazelStarted {
-			shutdownContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), limits.Shutdown)
-			defer cancel()
-			_ = shutdownBazel(shutdownContext, environment)
+			_ = shutdownBazel(context.WithoutCancel(ctx), environment, limits.Shutdown)
 		}
 	}()
 
@@ -199,14 +196,9 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 	if resolution.Outcome == OutcomeUsableBase {
 		base := resolution.BaseSHA
 		baseSHA = &base
-		ensure := req.ensureBase
-		if ensure == nil {
-			ensure = resolver.ensureBaseCommit
-		}
 		fallback, labels, err := resolver.decideAffected(ctx, decision{
 			checkout:    co,
 			base:        base,
-			ensure:      ensure,
 			environment: environment,
 			scope:       cfg.Discovery.Scope,
 			scopeLabels: scopeSet,
@@ -267,7 +259,6 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 type decision struct {
 	checkout    checkout
 	base        string
-	ensure      func(context.Context, checkout, string) error
 	environment bazelEnvironment
 	scope       string
 	scopeLabels map[string]struct{}
@@ -297,7 +288,7 @@ func (r Resolver) prepareBase(ctx context.Context, d decision) (fallbackOutcome,
 		}
 		return fallbackOutcome{reason: reason, diagnostic: sanitizeDiagnostic(err.Error())}, nil
 	}
-	if err := d.ensure(baseContext, d.checkout, d.base); err != nil {
+	if err := r.ensureBaseCommit(baseContext, d.checkout, d.base); err != nil {
 		return fail(ReasonBaseUnavailable, err)
 	}
 	headConfig, err := r.treeEntry(baseContext, d.checkout, d.checkout.headSHA, "keystone.yaml")

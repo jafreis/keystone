@@ -14,7 +14,6 @@ const (
 	// scopeOutputLimit bounds the compatible scope listing. A truncated listing
 	// would make valid selection labels look out of scope, so it is never used.
 	scopeOutputLimit = 16 * 1024 * 1024
-	shutdownTimeout  = 30 * time.Second
 	shutdownOutput   = 4 * 1024
 )
 
@@ -144,9 +143,10 @@ func parseScopeOutput(output []byte, truncated bool) ([]string, error) {
 
 // shutdownBazel stops the server for env's output root. Bazel runs in its own
 // session, so killing the Target Determinator process group does not stop it.
-// The caller also removes the output root, which makes the server exit.
-func shutdownBazel(ctx context.Context, env bazelEnvironment) error {
-	shutdownContext, cancel := context.WithTimeout(ctx, shutdownTimeout)
+// The caller also removes the output root, which makes the server exit. The
+// timeout bounds the whole stop, and the caller supplies it.
+func shutdownBazel(ctx context.Context, env bazelEnvironment, timeout time.Duration) error {
+	shutdownContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	args := append(env.startupArgs(), "shutdown")
 	result := runProcess(shutdownContext, processSpec{

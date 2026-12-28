@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -341,9 +342,19 @@ func TestSelectInvalidTargetDeterminatorOutputUsesFullScope(t *testing.T) {
 
 func TestSelectBaseUnavailableUsesFullScopeAndKeepsBase(t *testing.T) {
 	fx := newSelectorFixture(t)
+	// The base is recovered from the history source during resolution. The source is
+	// then removed, so the scratch checkout cannot fetch the base it needs.
+	clone := filepath.Join(t.TempDir(), "local")
+	if output, err := exec.Command("git", "clone", "--quiet", "--no-local", "--depth=1", "file://"+fx.repo, clone).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v\n%s", err, output)
+	}
 	request := fx.request()
-	request.ensureBase = func(context.Context, checkout, string) error {
-		return errors.New("base is absent from every approved source")
+	request.RepositoryDir = clone
+	request.HistorySource = &HistorySource{Location: fx.repo}
+	request.Resolved = func(ResolutionResult) {
+		if err := os.RemoveAll(fx.repo); err != nil {
+			t.Errorf("remove history source: %v", err)
+		}
 	}
 	manifest, err := Select(t.Context(), request)
 	if err != nil {

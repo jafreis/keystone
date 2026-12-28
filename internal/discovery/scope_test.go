@@ -113,10 +113,22 @@ func TestCompatibleScopePassesTheExactQueryShape(t *testing.T) {
 	}
 }
 
+func TestShutdownBazelIsBoundedByItsTimeout(t *testing.T) {
+	binary := writeFakeTool(t, "bazel", "case \"$*\" in\n  *shutdown*) sleep 10 ;;\nesac\nexit 2\n")
+	env := scopeTestEnvironment(t, binary)
+	started := time.Now()
+	if err := shutdownBazel(t.Context(), env, 200*time.Millisecond); err == nil {
+		t.Fatal("shutdownBazel() succeeded although the server did not stop in time")
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("shutdownBazel() took %v; the caller's timeout must bound it", elapsed)
+	}
+}
+
 func TestShutdownBazelUsesTheSameOutputRoot(t *testing.T) {
 	binary, logFile := fakeBazel(t, "", "", 0)
 	env := scopeTestEnvironment(t, binary)
-	if err := shutdownBazel(t.Context(), env); err != nil {
+	if err := shutdownBazel(t.Context(), env, time.Minute); err != nil {
 		t.Fatalf("shutdownBazel() error = %v", err)
 	}
 	log, err := os.ReadFile(logFile)

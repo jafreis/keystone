@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -547,6 +548,82 @@ func TestSelectReportsFallbackDiagnosticOutsideTheManifest(t *testing.T) {
 	}
 	if strings.Contains(string(data), "unknown target determinator flag") {
 		t.Fatal("the fallback diagnostic leaked into the manifest")
+	}
+}
+
+// stallingRunner runs Git normally. Once armed, a command that match selects
+// blocks until its context ends, so a test can show that a step has a deadline.
+// The safety timer keeps an unbounded step from hanging the test run.
+type stallingRunner struct {
+	inner   GitRunner
+	match   func(args []string) bool
+	armed   atomic.Bool
+	bounded atomic.Bool
+}
+
+func (s *stallingRunner) Run(ctx context.Context, gitDir string, args []string) CommandResult {
+	if s.armed.Load() && s.match(args) {
+		select {
+		case <-ctx.Done():
+			s.bounded.Store(true)
+			return CommandResult{ExitCode: -1, Err: ctx.Err()}
+		case <-time.After(5 * time.Second):
+			return CommandResult{ExitCode: -1, Err: errors.New("stall was not bounded")}
+		}
+	}
+	return s.inner.Run(ctx, gitDir, args)
+}
+
+func TestSelectStalledBaseStepFallsBackAtTheCheckoutDeadline(t *testing.T) {
+	fx := newSelectorFixture(t)
+	stall := &stallingRunner{
+		inner: ExecGitRunner{},
+		match: func(args []string) bool { return len(args) > 0 && args[0] == "ls-tree" },
+	}
+	request := fx.request()
+	request.Limits.Checkout = time.Second
+	request.gitRunner = stall
+	request.Resolved = func(ResolutionResult) { stall.armed.Store(true) }
+	var diagnostics []string
+	request.FullScopeDiagnostic = func(_ SelectionReason, diagnostic string) {
+		diagnostics = append(diagnostics, diagnostic)
+	}
+	manifest, err := Select(t.Context(), request)
+	if err != nil {
+		t.Fatalf("Select() error = %v; a stalled base step is a fallback, not a failed run", err)
+	}
+	if manifest.Selection.Mode != "full" || manifest.Selection.Reason != string(ReasonBaseUnavailable) {
+		t.Fatalf("selection = %#v, want full scope for base_unavailable", manifest.Selection)
+	}
+	if !stall.bounded.Load() {
+		t.Fatal("the base step ran without a deadline")
+	}
+	if len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "deadline exceeded") {
+		t.Fatalf("diagnostics = %#v, want the deadline reported", diagnostics)
+	}
+}
+
+func TestSelectStalledHeadCheckUsesTheComparisonDeadline(t *testing.T) {
+	fx := newSelectorFixture(t)
+	stall := &stallingRunner{
+		inner: ExecGitRunner{},
+		match: func(args []string) bool {
+			return strings.Contains(strings.Join(args, " "), "--symbolic-full-name")
+		},
+	}
+	request := fx.request()
+	request.Limits.TargetDeterminator = time.Second
+	request.gitRunner = stall
+	request.Resolved = func(ResolutionResult) { stall.armed.Store(true) }
+	manifest, err := Select(t.Context(), request)
+	if err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if manifest.Selection.Mode != "full" || manifest.Selection.Reason != string(ReasonComparisonTimeout) {
+		t.Fatalf("selection = %#v, want full scope for comparison_timeout", manifest.Selection)
+	}
+	if !stall.bounded.Load() {
+		t.Fatal("the post-run head check ran without the comparison deadline")
 	}
 }
 

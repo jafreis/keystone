@@ -56,6 +56,9 @@ type SelectRequest struct {
 	FullScopeDiagnostic func(reason SelectionReason, diagnostic string)
 
 	ensureBase func(context.Context, checkout, string) error
+	// gitRunner, when set, replaces the Git process runner. Tests use it to stall a
+	// step and check that it has a deadline.
+	gitRunner GitRunner
 }
 
 // Select resolves the head and base, runs the pinned tools in a disposable
@@ -104,14 +107,21 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 		}
 	}()
 
-	commonDirectory, err := commonGitDirectory(ctx, req.RepositoryDir, layout)
+	commonContext, cancelCommon := context.WithTimeout(ctx, limits.Checkout)
+	commonDirectory, err := commonGitDirectory(commonContext, req.RepositoryDir, layout)
+	cancelCommon()
 	if err != nil {
 		return Manifest{}, cancelOr(ctx, err, "repository is not readable")
 	}
-	resolver := Resolver{Runner: ExecGitRunner{TempDir: layout.Temp}}
+	var runner GitRunner = ExecGitRunner{TempDir: layout.Temp}
+	if req.gitRunner != nil {
+		runner = req.gitRunner
+	}
+	resolver := Resolver{Runner: runner}
 	policy := req.Policy
 	policy.ScratchRoot = layout.Root
-	resolution, err := resolver.Resolve(ctx, Request{
+	resolveContext, cancelResolve := context.WithTimeout(ctx, limits.Checkout)
+	resolution, err := resolver.Resolve(resolveContext, Request{
 		RepositoryID:  req.RepositoryID,
 		GitDir:        commonDirectory,
 		HeadSHA:       req.HeadSHA,
@@ -119,11 +129,12 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 		HistorySource: req.HistorySource,
 		Policy:        policy,
 	})
+	cancelResolve()
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, cancelOr(ctx, err, "revision resolution failed")
 	}
 	if resolution.Outcome == OutcomeCanceled {
-		return Manifest{}, canceledError(ctx.Err())
+		return Manifest{}, cancelOr(ctx, errors.New("revision resolution stopped"), "revision resolution")
 	}
 	if resolution.Outcome == OutcomeFailed {
 		return Manifest{}, fmt.Errorf("discovery failed: %s: %s", resolution.Reason, resolution.Diagnostic)
@@ -201,6 +212,7 @@ func Select(ctx context.Context, req SelectRequest) (result Manifest, err error)
 			scopeLabels: scopeSet,
 			targetPath:  req.TargetDeterminatorPath,
 			timeout:     limits.TargetDeterminator,
+			baseTimeout: limits.Checkout,
 		})
 		if err != nil {
 			return Manifest{}, canceledOr(ctx, err)
@@ -261,6 +273,8 @@ type decision struct {
 	scopeLabels map[string]struct{}
 	targetPath  string
 	timeout     time.Duration
+	// baseTimeout bounds the base preparation, which runs before comparison.
+	baseTimeout time.Duration
 }
 
 // fallbackOutcome is a full-scope reason with a sanitized diagnostic for the
@@ -271,46 +285,56 @@ type fallbackOutcome struct {
 	diagnostic string
 }
 
-// fallbackFor reports a failure as a fallback, unless the caller canceled. Caller
-// cancellation is the only failure that stops selection.
-func fallbackFor(ctx context.Context, reason SelectionReason, err error) (fallbackOutcome, []string, error) {
-	if ctx.Err() != nil {
-		return fallbackOutcome{}, nil, ctx.Err()
+// prepareBase makes the base available and checks the inputs that must match
+// before comparing. It runs under its own deadline, so a stalled fetch or tree
+// read becomes a fallback instead of a hang. Only caller cancellation is an error.
+func (r Resolver) prepareBase(ctx context.Context, d decision) (fallbackOutcome, error) {
+	baseContext, cancel := context.WithTimeout(ctx, d.baseTimeout)
+	defer cancel()
+	fail := func(reason SelectionReason, err error) (fallbackOutcome, error) {
+		if ctx.Err() != nil {
+			return fallbackOutcome{}, ctx.Err()
+		}
+		return fallbackOutcome{reason: reason, diagnostic: sanitizeDiagnostic(err.Error())}, nil
 	}
-	return fallbackOutcome{reason: reason, diagnostic: sanitizeDiagnostic(err.Error())}, nil, nil
+	if err := d.ensure(baseContext, d.checkout, d.base); err != nil {
+		return fail(ReasonBaseUnavailable, err)
+	}
+	headConfig, err := r.treeEntry(baseContext, d.checkout, d.checkout.headSHA, "keystone.yaml")
+	if err != nil {
+		return fail(ReasonBaseUnavailable, err)
+	}
+	baseConfig, err := r.treeEntry(baseContext, d.checkout, d.base, "keystone.yaml")
+	if err != nil {
+		return fail(ReasonBaseUnavailable, err)
+	}
+	if baseConfig == "" {
+		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml is absent at the base"}, nil
+	}
+	if baseConfig != headConfig {
+		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml differs between base and head"}, nil
+	}
+	for _, revision := range []string{d.base, d.checkout.headSHA} {
+		entry, err := r.treeEntry(baseContext, d.checkout, revision, ".gitmodules")
+		if err != nil {
+			return fail(ReasonBaseUnavailable, err)
+		}
+		if entry != "" {
+			return fallbackOutcome{reason: ReasonSubmodulesUnsupported, diagnostic: ".gitmodules is present at the base or head"}, nil
+		}
+	}
+	if err := r.resetCheckout(baseContext, d.checkout); err != nil {
+		return fail(ReasonComparisonFailed, err)
+	}
+	return fallbackOutcome{}, nil
 }
 
 // decideAffected returns a fallback outcome, or the affected labels when Target
-// Determinator succeeded. Caller cancellation is the only error.
+// Determinator succeeded. Only caller cancellation is an error.
 func (r Resolver) decideAffected(ctx context.Context, d decision) (fallbackOutcome, []string, error) {
-	if err := d.ensure(ctx, d.checkout, d.base); err != nil {
-		return fallbackFor(ctx, ReasonBaseUnavailable, err)
-	}
-	headConfig, err := r.treeEntry(ctx, d.checkout, d.checkout.headSHA, "keystone.yaml")
-	if err != nil {
-		return fallbackFor(ctx, ReasonBaseUnavailable, err)
-	}
-	baseConfig, err := r.treeEntry(ctx, d.checkout, d.base, "keystone.yaml")
-	if err != nil {
-		return fallbackFor(ctx, ReasonBaseUnavailable, err)
-	}
-	if baseConfig == "" {
-		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml is absent at the base"}, nil, nil
-	}
-	if baseConfig != headConfig {
-		return fallbackOutcome{reason: ReasonConfigurationChanged, diagnostic: "keystone.yaml differs between base and head"}, nil, nil
-	}
-	for _, revision := range []string{d.base, d.checkout.headSHA} {
-		entry, err := r.treeEntry(ctx, d.checkout, revision, ".gitmodules")
-		if err != nil {
-			return fallbackFor(ctx, ReasonBaseUnavailable, err)
-		}
-		if entry != "" {
-			return fallbackOutcome{reason: ReasonSubmodulesUnsupported, diagnostic: ".gitmodules is present at the base or head"}, nil, nil
-		}
-	}
-	if err := r.resetCheckout(ctx, d.checkout); err != nil {
-		return fallbackFor(ctx, ReasonComparisonFailed, err)
+	fallback, err := r.prepareBase(ctx, d)
+	if err != nil || fallback.reason != "" {
+		return fallback, nil, err
 	}
 	result, err := r.runComparison(ctx, d.checkout, comparisonSpec{
 		TargetDeterminator: d.targetPath,

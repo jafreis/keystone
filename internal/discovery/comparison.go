@@ -88,8 +88,17 @@ func (r Resolver) runComparison(ctx context.Context, co checkout, spec compariso
 	if result.Err != nil || result.ExitCode != 0 || result.PipeWaitExpired {
 		return comparisonResult{Reason: ReasonComparisonFailed, Diagnostic: commandFailure(result, "target determinator").Error()}, nil
 	}
-	if err := r.checkHead(ctx, co); err != nil {
-		return comparisonResult{Reason: ReasonComparisonFailed, Diagnostic: sanitizeDiagnostic(err.Error())}, nil
+	// The head check shares the comparison deadline, so a stalled Git command here
+	// is a timeout, the same as a stalled Target Determinator run.
+	headErr := r.checkHead(runContext, co)
+	if err := ctx.Err(); err != nil {
+		return comparisonResult{}, err
+	}
+	if errors.Is(runContext.Err(), context.DeadlineExceeded) {
+		return comparisonResult{Reason: ReasonComparisonTimeout, Diagnostic: "target determinator exceeded its deadline"}, nil
+	}
+	if headErr != nil {
+		return comparisonResult{Reason: ReasonComparisonFailed, Diagnostic: sanitizeDiagnostic(headErr.Error())}, nil
 	}
 	labels, err := parseSelectionLabels(result.Stdout, result.StdoutTruncated, spec.ScopeLabels)
 	if err != nil {

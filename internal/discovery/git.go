@@ -89,6 +89,22 @@ func (r Resolver) gitRunner() GitRunner {
 	return ExecGitRunner{}
 }
 
+// reachableHistoryOutputLimit bounds the reachable-history listing. A shallow
+// history can list far more commits than the default cap, since each line is
+// about 41 bytes. This limit still stops unbounded output.
+const reachableHistoryOutputLimit = 16 << 20
+
+// gitRunnerWithOutputLimit returns the runner with at least limit bytes of output
+// for each command. An injected runner keeps its own limits.
+func (r Resolver) gitRunnerWithOutputLimit(limit int) GitRunner {
+	runner := r.gitRunner()
+	if execRunner, ok := runner.(ExecGitRunner); ok && execRunner.MaxOutputBytes < limit {
+		execRunner.MaxOutputBytes = limit
+		return execRunner
+	}
+	return runner
+}
+
 func (r Resolver) readObjectFormat(ctx context.Context, gitDir string) (objectFormat, error) {
 	result := r.gitRunner().Run(ctx, gitDir, []string{"rev-parse", "--show-object-format=storage"})
 	if result.Err != nil || result.OutputTruncated {
@@ -195,7 +211,7 @@ func (r Resolver) reachableHistoryComplete(ctx context.Context, gitDir, revision
 	if len(boundaries) == 0 {
 		return true, nil
 	}
-	result := r.gitRunner().Run(ctx, gitDir, []string{"rev-list", "--boundary", revision})
+	result := r.gitRunnerWithOutputLimit(reachableHistoryOutputLimit).Run(ctx, gitDir, []string{"rev-list", "--boundary", revision})
 	if result.Err != nil || result.OutputTruncated {
 		return false, commandFailure(result, "reachable-history check")
 	}

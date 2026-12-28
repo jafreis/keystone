@@ -113,8 +113,8 @@ type fixtureWant struct {
 	flavor string
 	mode   string
 	// reason is the selection reason written to the manifest. resolved is the
-	// reason on the stderr line. A full selection with a different reason also
-	// prints a full-scope diagnostic.
+	// reason on the stderr line. A full selection also prints one full-scope
+	// diagnostic, even when its reason equals resolved, as missing history does.
 	reason   string
 	resolved string
 	// base is empty when no usable base exists, which records a null baseSha.
@@ -404,15 +404,24 @@ func requireFixtureSelection(t *testing.T, expected fixtureExpectation, fx fixtu
 	if want.base != "" {
 		base = want.base
 	}
+	// Stderr is the resolved line, plus one full-scope diagnostic for a full
+	// selection. Any other line, such as a cleanup warning, fails the check.
+	wantLines := 1
+	if want.mode == "full" {
+		wantLines = 2
+	}
 	lines := strings.Split(strings.TrimSuffix(result.stderr, "\n"), "\n")
+	if len(lines) != wantLines {
+		t.Fatalf("stderr has %d lines, want %d: %q", len(lines), wantLines, result.stderr)
+	}
 	wantResolved := "keystone: resolved head " + fx.head + " base " + base + " reason " + want.resolved
 	if lines[0] != wantResolved {
 		t.Fatalf("stderr first line = %q, want %q", lines[0], wantResolved)
 	}
-	if want.reason != want.resolved {
+	if want.mode == "full" {
 		prefix := "keystone: full scope " + want.reason + ": "
-		if want.mode != "full" || len(lines) != 2 || !strings.HasPrefix(lines[1], prefix) {
-			t.Fatalf("stderr = %q, want a full-scope diagnostic beginning %q", result.stderr, prefix)
+		if !strings.HasPrefix(lines[1], prefix) {
+			t.Fatalf("stderr second line = %q, want a full-scope diagnostic beginning %q", lines[1], prefix)
 		}
 	}
 
@@ -481,11 +490,17 @@ func requireFixtureSelection(t *testing.T, expected fixtureExpectation, fx fixtu
 	}
 
 	requireFixtureTargetDeterminator(t, tools, fx.base, expected.Scope, config.AnalysisFlags, want.targetDeterminatorRan)
+	// Every successful run starts Bazel, so the fake log must end with a shutdown.
+	if tools.events != "" {
+		if events := fixtureEvents(t, tools.events); !containsString(events, "shutdown") {
+			t.Fatalf("Bazel was not shut down after a successful selection; events = %v", events)
+		}
+	}
 	requireFixtureScratchRemoved(t, result.scratch)
 }
 
-// requireFixtureFailure checks that an unreadable head writes nothing and starts
-// no tool.
+// requireFixtureFailure checks that an unreadable head writes nothing, reports
+// head_unreadable as its only stderr line, and starts no tool.
 func requireFixtureFailure(t *testing.T, tools fixtureTools, result fixtureRun) {
 	t.Helper()
 	if result.code != 1 {
@@ -494,14 +509,19 @@ func requireFixtureFailure(t *testing.T, tools fixtureTools, result fixtureRun) 
 	if result.stdout != "" {
 		t.Fatalf("stdout = %q, want empty", result.stdout)
 	}
-	if result.stderr == "" {
-		t.Fatal("stderr is empty, want a failure message")
+	// The failure returns before the resolved line, so this is the only line. The
+	// prefix also rules out a resolved head, which would mean discovery went on.
+	const prefix = "keystone: discovery failed: head_unreadable: "
+	lines := strings.Split(strings.TrimSuffix(result.stderr, "\n"), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], prefix) {
+		t.Fatalf("stderr = %q, want one line beginning %q", result.stderr, prefix)
 	}
 	if _, err := os.Lstat(result.manifest); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("manifest exists after a failed run: %v", err)
 	}
 	// An unreadable head fails before any tool runs, so the fake logs must be
-	// empty: no Bazel query, no shutdown and no Target Determinator.
+	// empty: no Bazel version check, no Bazel query, no shutdown and no Target
+	// Determinator.
 	if tools.events != "" {
 		if events := fixtureEvents(t, tools.events); events != nil {
 			t.Fatalf("tools ran for an unreadable head: %v", events)
@@ -599,7 +619,8 @@ func fakeFixtureToolchain(t *testing.T, bazel, td string) discovery.Toolchain {
 }
 
 // fakeBazelScript answers the version check, the scope query and the shutdown.
-// It prints the full scope for each query, and the union is the scope.
+// It prints the full scope for each query, and the union is the scope. Each call
+// appends its own event name to the log.
 func fakeBazelScript(labels []string, events string) string {
 	quoted := make([]string, 0, len(labels))
 	for _, label := range labels {
@@ -607,7 +628,7 @@ func fakeBazelScript(labels []string, events string) string {
 	}
 	return `#!/bin/sh
 case "$*" in
-  *--version*) echo "bazel 9.3.3"; exit 0 ;;
+  *--version*) echo bazel-version >> ` + shellQuote(events) + `; echo "bazel 9.3.3"; exit 0 ;;
   *shutdown*) echo shutdown >> ` + shellQuote(events) + `; exit 0 ;;
   *cquery*) echo cquery >> ` + shellQuote(events) + `; printf '%s\n' ` + strings.Join(quoted, " ") + `; exit 0 ;;
 esac
@@ -617,7 +638,8 @@ exit 2
 
 // fakeTargetDeterminatorScript records its arguments and runs. Without a fault,
 // it prints one label per changed path, unsorted with a repeated label. Only the
-// changed flavor selects //cases:configured. A fault replaces the output.
+// changed flavor selects //cases:configured. A fault replaces the output. When
+// events is set, the version check logs its own event, and each run logs td.
 func fakeTargetDeterminatorScript(t *testing.T, expected fixtureExpectation, events, args, faults string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -637,13 +659,14 @@ func fakeTargetDeterminatorScript(t *testing.T, expected fixtureExpectation, eve
 	default:
 		t.Fatalf("unknown Target Determinator fault %q", faults)
 	}
-	eventLine := ""
+	var logVersion, logRun string
 	if events != "" {
-		eventLine = "echo td >> " + shellQuote(events) + "\n"
+		logVersion = "echo target-determinator-version >> " + shellQuote(events) + "; "
+		logRun = "echo td >> " + shellQuote(events) + "\n"
 	}
 	return `#!/bin/sh
 case "$1" in
-  -version) echo "target-determinator.linux.amd64 v0.1.11"; exit 0 ;;
+  -version) ` + logVersion + `echo "target-determinator.linux.amd64 v0.1.11"; exit 0 ;;
 esac
 base=
 changed=0
@@ -654,7 +677,7 @@ for argument do
   esac
 done
 printf '%s\n' "$@" > ` + shellQuote(args) + `
-` + eventLine + body
+` + logRun + body
 }
 
 func fakeTargetDeterminatorSelection(t *testing.T, expected fixtureExpectation, git string) string {

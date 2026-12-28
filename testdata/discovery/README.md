@@ -270,6 +270,9 @@ Linux amd64 rerun is still required before using this pair as discovery
 evidence; the Phase 1 checkbox remains open until both configuration rows have
 actual query, build and comparison results recorded here.
 
-Keep missing-history, malformed-output, deletion, fallback and head-vs-head
-checks separate from this canonical two-commit fixture. The JSON is fixture
-expectation data, not the production selection-manifest contract.
+The missing-history and malformed-output cases in `fixture_test.go` do not
+change this canonical two-commit fixture. The test injects their faults: a
+shallow clone for missing history, and a fake Target Determinator for malformed
+output. Deletion and head-vs-head checks still need separate fixtures or tests.
+The JSON is fixture expectation data, not the production selection-manifest
+contract.

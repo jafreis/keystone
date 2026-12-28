@@ -307,32 +307,39 @@ func (r Resolver) prepareRecoveryStorage(ctx context.Context, req Request, polic
 		cleanup()
 		return Request{}, func() {}, err
 	}
-	shallowPath, err := r.gitPath(ctx, req.GitDir, "shallow")
-	if err != nil {
+	if err := r.copyShallowMetadata(ctx, req.GitDir, scratch); err != nil {
 		cleanup()
 		return Request{}, func() {}, err
-	}
-	if info, statErr := os.Stat(shallowPath); statErr == nil {
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			cleanup()
-			return Request{}, func() {}, errors.New("shallow-history metadata is invalid")
-		}
-		data, readErr := os.ReadFile(shallowPath)
-		if readErr != nil {
-			cleanup()
-			return Request{}, func() {}, readErr
-		}
-		if writeErr := os.WriteFile(filepath.Join(scratch, "shallow"), data, 0o600); writeErr != nil {
-			cleanup()
-			return Request{}, func() {}, writeErr
-		}
-	} else if !os.IsNotExist(statErr) {
-		cleanup()
-		return Request{}, func() {}, statErr
 	}
 	recoveryRequest := req
 	recoveryRequest.GitDir = scratch
 	return recoveryRequest, cleanup, nil
+}
+
+// copyShallowMetadata copies the source's shallow boundary list into destGitDir.
+// Alternates share objects but not boundaries. A repository that borrows objects
+// must keep its own list, or fetch negotiation assumes the boundary's parents are
+// present and the server sends nothing for them.
+func (r Resolver) copyShallowMetadata(ctx context.Context, sourceGitDir, destGitDir string) error {
+	shallowPath, err := r.gitPath(ctx, sourceGitDir, "shallow")
+	if err != nil {
+		return err
+	}
+	info, statErr := os.Stat(shallowPath)
+	if os.IsNotExist(statErr) {
+		return nil
+	}
+	if statErr != nil {
+		return statErr
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return errors.New("shallow-history metadata is invalid")
+	}
+	data, err := os.ReadFile(shallowPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(destGitDir, "shallow"), data, 0o600)
 }
 
 func (r Resolver) gitPath(ctx context.Context, gitDir, name string) (string, error) {

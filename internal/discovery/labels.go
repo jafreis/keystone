@@ -85,9 +85,6 @@ func normalizeSelectionLabel(line string) (string, error) {
 	if !strings.HasPrefix(line, "//") {
 		return "", errors.New("label is not absolute in the main repository")
 	}
-	if strings.Contains(line, "...") || strings.ContainsAny(line, "*?[]{}()'\"") {
-		return "", errors.New("wildcards and query syntax are not labels")
-	}
 	body := line[2:]
 	pkg, name, hasName := strings.Cut(body, ":")
 	if strings.Contains(name, ":") {
@@ -116,6 +113,9 @@ func validatePackagePath(pkg string) error {
 		if segment == "" || segment == "." || segment == ".." {
 			return errors.New("package path is not canonical")
 		}
+		if segment == "..." {
+			return errors.New("package path is a wildcard pattern")
+		}
 		if !allLabelBytes(segment, false) {
 			return errors.New("package path contains unsupported characters")
 		}
@@ -127,25 +127,44 @@ func validateTargetName(name string) error {
 	if name == "" {
 		return errors.New("target name is empty")
 	}
-	if name == "." || name == ".." || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
+	if name == "." || name == ".." || name == "..." {
+		return errors.New("target name is not a label")
+	}
+	if name == "all" {
+		return errors.New("target name all is a wildcard pattern")
+	}
+	if strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//") {
 		return errors.New("target name is not canonical")
 	}
 	if !allLabelBytes(name, true) {
 		return errors.New("target name contains unsupported characters")
 	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "." || segment == ".." || segment == "..." {
+			return errors.New("target name contains a path traversal segment")
+		}
+	}
 	return nil
 }
 
-// allLabelBytes accepts the conservative character set used for package
-// segments and target names. Bazel accepts more, but Keystone configuration
-// and fixtures use this set, and anything else is treated as malformed output.
+// bazelLabelPunctuation lists the non-alphanumeric bytes in Bazel's documented
+// label grammar. The grammar also allows '*', which is excluded because it is a
+// wildcard in target patterns, and Keystone configuration rejects it too.
+const bazelLabelPunctuation = "!%-@^_\"#$&'()+,;<=>?[]{|}~/."
+
+// allLabelBytes reports whether every byte of value is allowed in a package
+// segment or, when allowSlash is true, in a target name. Whitespace, colons and
+// control bytes are never allowed.
 func allLabelBytes(value string, allowSlash bool) bool {
 	for index := 0; index < len(value); index++ {
 		char := value[index]
 		switch {
 		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
-		case strings.IndexByte("_-.+~=,", char) >= 0:
-		case char == '/' && allowSlash:
+		case char == '/':
+			if !allowSlash {
+				return false
+			}
+		case strings.IndexByte(bazelLabelPunctuation, char) >= 0:
 		default:
 			return false
 		}

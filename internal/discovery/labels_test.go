@@ -73,6 +73,64 @@ func TestParseSelectionLabelsRejectsInvalidOutput(t *testing.T) {
 	}
 }
 
+func TestNormalizeSelectionLabelAcceptsBazelCharacterSets(t *testing.T) {
+	tests := map[string]string{
+		"//:node_modules/@types/node":     "//:node_modules/@types/node",
+		"//pkg:node_modules/@types/node":  "//pkg:node_modules/@types/node",
+		"//a@b/c:d":                       "//a@b/c:d",
+		"//app:a#b$c%d&e(f)g[h]i{j}k!l":   "//app:a#b$c%d&e(f)g[h]i{j}k!l",
+		"//app:x^y~z+w=v,u;t<s>r?q|p'o\"": "//app:x^y~z+w=v,u;t<s>r?q|p'o\"",
+		"//lib:name...suffix":             "//lib:name...suffix",
+		"//lib:v1.2.3":                    "//lib:v1.2.3",
+		"//lib/sub":                       "//lib/sub:sub",
+	}
+	for input, want := range tests {
+		got, err := normalizeSelectionLabel(input)
+		if err != nil || got != want {
+			t.Fatalf("normalizeSelectionLabel(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+}
+
+func TestNormalizeSelectionLabelRejectsWildcardsAndNoncanonicalForms(t *testing.T) {
+	rejected := []string{
+		"//...",
+		"//...:thing",
+		"//a/...",
+		"//a/.../b:c",
+		"//a:...",
+		"//a:all",
+		"//a:*",
+		"//a:b*c",
+		"//a/b:c d",
+		"//a:b:c",
+		"//a//b:c",
+		"//a/:b",
+		"//a/./b:c",
+		"//a:..",
+		"//a:b/",
+		"//a:/b",
+		"@repo//a:b",
+		"//a:b\\c",
+	}
+	for _, input := range rejected {
+		if got, err := normalizeSelectionLabel(input); err == nil {
+			t.Fatalf("normalizeSelectionLabel(%q) = %q, want error", input, got)
+		}
+	}
+}
+
+func TestParseScopeOutputAcceptsSpecialCharacterLabels(t *testing.T) {
+	labels, err := parseScopeOutput([]byte("//:node_modules/@types/node\n\n//app:x#y\n"), false)
+	if err != nil {
+		t.Fatalf("parseScopeOutput() error = %v", err)
+	}
+	want := []string{"//:node_modules/@types/node", "//app:x#y"}
+	if !reflect.DeepEqual(labels, want) {
+		t.Fatalf("labels = %#v, want %#v", labels, want)
+	}
+}
+
 func TestParseSelectionLabelsRejectsEmptyScopeSetAgainstAnyLabel(t *testing.T) {
 	if _, err := parseSelectionLabels([]byte("//app:app\n"), false, scopeSet()); err == nil {
 		t.Fatal("expected a label outside an empty scope to fail")

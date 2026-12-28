@@ -216,3 +216,13 @@ func TestWriteManifestLeavesNoPartialFileWhenPublishingFails(t *testing.T) {
 		t.Fatalf("failed write left files: %v", entries)
 	}
 }
+
+func TestManifestValidationAcceptsBazelCharacterLabels(t *testing.T) {
+	manifest := testManifest()
+	manifest.Selection.Labels = []string{"//:node_modules/@types/node", "//app:a#b$c(d)[e]"}
+	manifest.Selection.ScopeCount = 2
+	manifest.Selection.Mode = "full"
+	if _, err := manifest.MarshalCanonical(); err != nil {
+		t.Fatalf("MarshalCanonical() rejected a valid Bazel label: %v", err)
+	}
+}
